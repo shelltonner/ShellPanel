@@ -8,8 +8,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("ShellPanel")]
 [assembly: AssemblyProduct("ShellPanel")]
-[assembly: AssemblyVersion("0.1.0.4")]
-[assembly: AssemblyInformationalVersion("0.1.0-alpha.4")]
+[assembly: AssemblyVersion("0.1.0.5")]
+[assembly: AssemblyInformationalVersion("0.1.0-alpha.5")]
 
 internal static class Program {
     internal static void Register(){
@@ -66,7 +66,7 @@ internal static class Program {
                     menu.Items.Add("暂停连接并退出",null,(o,e)=>Application.Exit());
                     icon.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Application;
                     icon.ContextMenuStrip=menu;
-                    icon.Text="ShellPanel · 0.1.0-alpha.4";
+                    icon.Text="ShellPanel · 0.1.0-alpha.5";
                     icon.DoubleClick+=(o,e)=>Open(editor);icon.Visible=true;
                     int ticks=0;
                     refresh.Interval=500;refresh.Tick+=(o,e)=>{

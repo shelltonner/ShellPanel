@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 // A message-only window on the tray thread receives physical make/break events
-// even if another app consumes the same shortcut. No hotkey ownership or input
+// as a fallback and reports device removal. No hotkey ownership or input
 // suppression. Registration is limited to active phone push-to-talk sessions.
 internal sealed class TalkInput : NativeWindow, IDisposable {
     const int WM_INPUT=0xFF, WM_INPUT_DEVICE_CHANGE=0xFE, WM_WTSSESSION_CHANGE=0x2B1;

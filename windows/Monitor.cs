@@ -91,6 +91,12 @@ internal sealed class MonitorState : IDisposable {
     AudioSink output;
     readonly System.Threading.Timer timer;
     readonly TalkInput input;
+    SharedShortcut shared;
+    string talkStatus="";
+    int talkStart,talkDuration;
+    bool receivedAudio;
+    int TalkMs {get{return talk==0?talkDuration:Math.Max(0,unchecked(Environment.TickCount-talkStart));}}
+    void ClearResult(){talkStatus="";talkDuration=0;receivedAudio=false;}
     IntPtr focus;
     bool disposed;
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
@@ -156,7 +162,7 @@ internal sealed class MonitorState : IDisposable {
             // Keep the live snapshot detached from the editor's mutable draft.
             var committed=Store.Decode<Settings>(Encoding.UTF8.GetString(payload));
             Store.Put("settings.json",payload);
-            ReleaseInput();config=committed;shortcut=nextShortcut;changed.Set();
+            ReleaseInput();ClearResult();config=committed;shortcut=nextShortcut;changed.Set();
             return true;
         }
     }
@@ -167,7 +173,9 @@ internal sealed class MonitorState : IDisposable {
         lock(gate){
             return Store.Json(new{at=Store.Now,online=online,sensors=Sensors.Display(values,config.fanMax),defaults=defaults,presets=config.presets,
                 aliases=config.aliases,fanMax=config.fanMax,level=Level,
-                inputMode=!CanTalk()||focus==IntPtr.Zero?"off":input!=null&&input.Listening?"raw":"poll",
+                inputMode=!CanTalk()||focus==IntPtr.Zero?"off":shared!=null&&!shared.Failed?
+                    (shared.Ready?"shared":"off"):input!=null&&input.Listening?"raw":"poll",
+                talkStatus=active&&config.voice?talkStatus:"",talkMs=TalkMs,
                 revision=config.revision,paired=paired,connected=connected,phoneView=connected?phoneView:"",mic=active && config.voice ? phoneMic : "off",devices=devices,device=config.device,
                 hotkey=config.hotkey,voice=config.voice,addresses=addresses});
         }
@@ -187,7 +195,7 @@ internal sealed class MonitorState : IDisposable {
     }
     volatile bool active;
     public void SetConnection(bool connected){
-        lock(gate){active=connected;phoneView="";phoneMic="off";ReleaseInput();}
+        lock(gate){active=connected;phoneView="";phoneMic="off";ReleaseInput();ClearResult();}
     }
     double peak;
     int sampleTick;
@@ -203,9 +211,13 @@ internal sealed class MonitorState : IDisposable {
         }
         return high/32768.0;
     }
-    void StopTalk(){
+    void StopTalk(string cause="interrupted"){
         peak=0;
-        if(talk>0)changed.Set();
+        if(talk>0){
+            talkDuration=TalkMs;
+            talkStatus=cause=="released"&&!receivedAudio?"short":cause;
+            changed.Set();
+        }
         if(phoneMic=="live")phoneMic="ready";
         talk=0;
         if(output!=null){try{output.Dispose();}catch{} output=null;}
@@ -241,8 +253,9 @@ internal sealed class MonitorState : IDisposable {
         return !disposed && active && AllowsVoice && config.voice &&
                (phoneMic=="ready" || phoneMic=="live") && !Capturing();
     }
-    void ReleaseInput(){
-        StopTalk();
+    void ReleaseInput(string cause="interrupted"){
+        if(shared!=null){shared.Dispose();shared=null;}
+        StopTalk(cause);
         shortcut.Reset();
         focus=IntPtr.Zero;
         if(input!=null && input.Listening)input.Enable(false);
@@ -250,11 +263,14 @@ internal sealed class MonitorState : IDisposable {
     internal void InterruptShortcut(){lock(gate)ReleaseInput();}
     void ApplyShortcut(bool pressed){
         if(!pressed){
-            if(talk!=0)StopTalk();
+            if(talk!=0)StopTalk("released");
             return;
         }
         if(talk==0&&phoneMic=="ready"){
             lastId=lastId==Int32.MaxValue?1:lastId+1;
+            receivedAudio=false;
+            talkStart=Environment.TickCount;
+            talkStatus="pressed";
             talk=lastId;
             changed.Set();
         }
@@ -272,7 +288,20 @@ internal sealed class MonitorState : IDisposable {
             }
             if(focus==IntPtr.Zero){
                 focus=current;
+                // Keep device removal notifications. Only one source can drive
+                // a session, so a delayed duplicate cannot start speech again.
                 if(input.Enable(true))shortcut.Listen(KeyDown);
+                shared=new SharedShortcut(config.hotkey,KeyDown);
+                shared.Start();
+            }
+            if(shared!=null && !shared.Failed){
+                ApplyShortcut(shared.Pressed);
+                return;
+            }
+            if(shared!=null){
+                shared.Dispose();shared=null;
+                StopTalk();shortcut.Listen(KeyDown);
+                return;
             }
             if(input.Listening)ApplyShortcut(shortcut.StillHeld(KeyDown,Environment.TickCount));
             else ApplyShortcut(shortcut.Update(KeyDown));
@@ -280,7 +309,7 @@ internal sealed class MonitorState : IDisposable {
     }
     internal void PhysicalShortcut(Keys key,bool pressed){
         lock(gate){
-            if(!CanTalk() || input==null || !input.Listening || !shortcut.Accepts(key))return;
+            if(!CanTalk() || shared!=null || input==null || !input.Listening || !shortcut.Accepts(key))return;
             if(focus==IntPtr.Zero || input.Foreground()!=focus){ReleaseInput();return;}
             ApplyShortcut(shortcut.PhysicalKey(key,pressed,Environment.TickCount));
         }
@@ -312,15 +341,19 @@ internal sealed class MonitorState : IDisposable {
                 phoneMic=status==-3?"muted":"off";
                 ReleaseInput();
             }else if(status==-2)phoneMic="ready";
-            else if(status==-4&&talk>0)phoneMic="live";
+            else if(status==-4&&talk>0){
+                phoneMic="live";
+                if(!receivedAudio)talkStatus="capturing";
+            }
         }
     }
     public void Audio(int id,byte[] pcm){
         lock(gate){
             if(id==0||talk!=id||!active||!AllowsVoice||!config.voice)return;
             try{if(output==null)output=new AudioSink(config.device);output.Push(pcm);
+                receivedAudio=true;talkStatus="audio";
                 peak=Peak(pcm);sampleTick=Environment.TickCount;}
-            catch{ReleaseInput();}
+            catch{ReleaseInput("outputError");}
         }
     }
     public void Dispose(){

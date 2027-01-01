@@ -166,6 +166,62 @@ internal static class Checks {
         Check(key.PhysicalKey(Keys.F8,true,5001)&&key.StillHeld(k=>k==Keys.F8,13000),"normal non-repeating key");
         Check(!key.PhysicalKey(Keys.F8,false,13001),"physical single key release");
     }
+    static void SharedChecks(){
+        Func<Keys,bool> hidden=k=>false;
+        using(var shared=new SharedShortcut("Ctrl+A",hidden)){
+            int t=Environment.TickCount;
+            shared.Feed(Keys.LControlKey,0,t,t);
+            shared.Feed(Keys.A,0,t,t);
+            Check(!shared.Pressed,"unarmed filter is inert");
+            shared.Begin(t);
+            shared.Feed(Keys.LControlKey,0,t,t);
+            shared.Feed(Keys.B,0,t,t);
+            shared.Feed(Keys.A,0x10,t,t);
+            Check(!shared.Pressed,"other key and software playback cannot begin speech");
+            shared.Feed(Keys.A,0,t,t);
+            Check(shared.Pressed,"shared shortcut before downstream suppression");
+            shared.Feed(Keys.A,0x90,t,t);
+            Check(shared.Pressed,"software replay does not impersonate a physical release");
+            for(int i=1;i<=50;i++){
+                // A dictation overlay consumes A. Neither raw nor async reports it.
+                shared.Feed(Keys.A,0,t+100*i,t+100*i);
+                shared.Refresh(t+100*i);
+            }
+            Check(shared.PressedAt(t+5000),"five second press persists while raw and async remain quiet");
+            shared.Refresh(Environment.TickCount);
+            Check(!shared.Pressed,"out of order time fails closed");
+            shared.Feed(Keys.A,0x80,t,t);
+            shared.Feed(Keys.RControlKey,0,t,t);
+            shared.Feed(Keys.A,0,t,t);
+            Check(shared.Pressed,"fresh press after silence");
+            shared.Feed(Keys.RControlKey,0x80,t,t);
+            Check(!shared.Pressed,"release of first modifier ends talk");
+            shared.Feed(Keys.RControlKey,0,t,t);
+            shared.Feed(Keys.A,0,t,t);
+            Check(!shared.Pressed,"holding the main key cannot rearm");
+            shared.Feed(Keys.A,0x80,t,t);
+            shared.Feed(Keys.A,0,t,t);
+            Check(shared.Pressed,"main key after release");
+            shared.Feed(Keys.A,0x80,t,t);
+            Check(!shared.Pressed,"main release ends shared session");
+            shared.Feed(Keys.A,0,t-600,t);
+            Check(!shared.Pressed,"stale event cannot arm");
+            shared.Dispose();
+            shared.Feed(Keys.A,0,t,t);
+            Check(!shared.Ready&&!shared.Pressed,"dispose cuts off queued events");
+        }
+        using(var shared=new SharedShortcut("Ctrl+A",k=>k==Keys.A||k==Keys.ControlKey)){
+            int t=Environment.TickCount;
+            shared.Begin(t);
+            shared.Feed(Keys.A,0,t,t);
+            Check(!shared.Pressed,"no held shortcut on attach");
+            shared.Feed(Keys.A,0x80,t,t);
+            shared.Feed(Keys.A,0,t,t);
+            Check(shared.Pressed,"fresh main after attach");
+            shared.Feed(Keys.LShiftKey,0,t,t);
+            Check(!shared.Pressed,"unexpected modifier is not the configured shortcut");
+        }
+    }
     static void VerifyCapture(Editor editor,MonitorState state) {
         // Simulate a ready phone and a held key without opening any audio devices.
         var config=(Settings)typeof(MonitorState).GetField("config",Private).GetValue(state);
@@ -175,6 +231,13 @@ internal static class Checks {
         Func<Keys,bool> none=k=>false, f8=k=>k==Keys.F8;
         state.SampleShortcut(none);state.SampleShortcut(f8);
         Check(state.Frame().Contains("\"mic\":\"live\""),"simulate active key");
+        Check(Call(editor,"/api/state",200).Contains("\"talkStatus\":\"pressed\""),"editor reports key received");
+        state.PhoneStatus(-4);
+        Check(Call(editor,"/api/state",200).Contains("\"talkStatus\":\"capturing\""),"phone acknowledged capture");
+        Check(!state.Frame().Contains("talkStatus")&&!state.Frame().Contains("talkMs"),"diagnostics stay on the editor");
+        state.SampleShortcut(none);
+        Check(Call(editor,"/api/state",200).Contains("\"talkStatus\":\"short\""),"released before audio");
+        state.SampleShortcut(f8);
         Call(editor,"/api/hotkey-capture",403,"",false);
         var response=Call(editor,"/api/hotkey-capture",200,"{}");
         string lease=Store.Decode<Dictionary<string,object>>(response)["lease"] as string;
@@ -194,12 +257,14 @@ internal static class Checks {
         state.SampleShortcut(none);state.SampleShortcut(f8);
         state.InterruptShortcut();
         Check(state.Frame().Contains("\"talk\":0"),"focus loss or session lock stops speech");
+        Check(Call(editor,"/api/state",200).Contains("\"talkStatus\":\"interrupted\""),"interruption remains visible");
         state.SampleShortcut(f8);
         Check(state.Frame().Contains("\"talk\":0"),"no held key activation after interruption");
         state.SampleShortcut(none);state.SampleShortcut(f8);
         Check(state.Frame().Contains("\"mic\":\"live\""),"fresh key after focus returns");
         state.SetConnection(false);
         Check(state.Frame().Contains("\"talk\":0")&&state.Frame().Contains("\"level\":0"),"disconnect clears speech and measured level");
+        Check(Call(editor,"/api/state",200).Contains("\"talkStatus\":\"\""),"disconnect clears last result");
         config.voice=false;
     }
     static void LoginChecks(){
@@ -331,6 +396,7 @@ internal static class Checks {
         Store.Root=args[0];Program.Register();
         ShortcutChecks();
         RawShortcutChecks();
+        SharedChecks();
         LoginChecks();
         SensorChecks();
         PresetChecks();

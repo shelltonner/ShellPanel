@@ -497,6 +497,7 @@
       readings();
       draw();
     } else $('loading').textContent = '正在尝试重新连接…';
+    if (sheet.open && !$('voiceBox').hidden) updateVoiceDevices();
     if (sheet.open && !$('pairBox').hidden) {
       cancelOffer();
       $('pairHint').textContent = '正在重新连接电脑端…';
@@ -771,12 +772,33 @@
   // A previous dialog's queued close can arrive after the user opens a new one.
   sheet.addEventListener('close', () => { if (!sheet.open) stopCapture(); });
 
+  const talkLabels = new Map([
+    ['pressed', '已识别按键，等待手机'],
+    ['capturing', '手机已启动，等待音频'],
+    ['audio', '已接收音频'],
+    ['released', '已松键，收到音频'],
+    ['short', '已松键，未收到音频'],
+    ['outputError', '播放设备不可用，请检查通道'],
+    ['interrupted', '传音中断，请松键重试']
+  ]);
+  function updateTalkResult(enabled) {
+    const {talkStatus, talkMs} = live;
+    const label = !demo && !disconnected && live.connected && live.voice && enabled && talkLabels.get(talkStatus);
+    const ended = ['released', 'short', 'interrupted', 'outputError'].includes(talkStatus);
+    const elapsed = ended && Number.isSafeInteger(talkMs) && talkMs >= 0 ? ' · 按住 ' + talkMs + ' 毫秒' : '';
+    const result = $('talkResult');
+    const message = label ? '最近一次 · ' + label + elapsed : '';
+    result.hidden = !message;
+    if (result.textContent !== message) result.textContent = message;
+  }
+
   function updateVoiceDevices() {
-    const mode = {raw:'同键监听', poll:'兼容轮询'}[live.inputMode] || '未待命';
+    const mode = {shared:'同键监听', raw:'原始输入', poll:'兼容轮询'}[live.inputMode] || '未待命';
     $('inputMode').textContent = '当前按键状态 · ' + (disconnected ? '未待命' : mode);
 
     const devices = $('device');
     const enabled = $('enabled').checked;
+    updateTalkResult(enabled);
     const chosen = devices.value;
     if (devices.dataset.list !== JSON.stringify(live.devices)) {
       devices.dataset.list = JSON.stringify(live.devices);

@@ -12,7 +12,7 @@ const {setTimeout:pause} = require('node:timers/promises');
 const web = path.join(__dirname, '..', 'web');
 const failures = [];
 const totals = {save:0, pair:0, cancel:0, revoke:0};
-let stale = false;
+let stale = false, offline = false;
 const capture = {starts:0, stops:0, lease:null, busy:false};
 const state = {
   revision:1, hotkey:'F8', voice:false, device:'', online:true, paired:false, connected:false, mic:'off',
@@ -51,6 +51,7 @@ async function serve(req, res) {
   assert.equal(req.headers['x-sp'], 'fixture');
   if (route === 'api/state') {
     assert.equal(req.method, 'GET');
+    if (offline) return respond({error:'offline'}, 503);
     return respond({...state, at:Date.now()});
   }
   assert.equal(req.method, 'POST');
@@ -278,6 +279,44 @@ async function exerciseHotkeys({ui, send, load}) {
   console.log('Hotkey menu, keyboard capture, cancellation, mute, save and reload passed.');
 }
 
+async function exerciseTalkStatus({ui}) {
+  Object.assign(state, {paired:true, connected:true, voice:true, device:'Demo', inputMode:'shared', mic:'ready'});
+  state.revision++;
+  await until(() => ui($ => $('micStatus').textContent === '麦克风待命'), 'ready for speech');
+  await ui($ => $('openVoice').click());
+  const result = () => ui($ => $('talkResult').hidden ? '' : $('talkResult').textContent);
+  assert.equal(await result(), '', 'older servers omit diagnostics');
+  assert.equal(await ui($ => $('inputMode').textContent), '当前按键状态 · 同键监听');
+  for (const [status, message] of [
+    ['pressed','已识别按键，等待手机'], ['capturing','手机已启动，等待音频'], ['audio','已接收音频'],
+    ['released','已松键，收到音频'], ['short','已松键，未收到音频'],
+    ['outputError','播放设备不可用，请检查通道'], ['interrupted','传音中断，请松键重试']
+  ]) {
+    state.talkStatus = status;
+    state.talkMs = 338;
+    const elapsed = ['pressed','capturing','audio'].includes(status) ? '' : ' · 按住 338 毫秒';
+    await until(async () => await result() === '最近一次 · ' + message + elapsed, 'talk result ' + status);
+  }
+  delete state.talkMs;
+  await until(async () => await result() === '最近一次 · 传音中断，请松键重试', 'optional hold time');
+  await ui($ => $('enabled').click());
+  assert.equal(await result(), '', 'disable voice in the dialog');
+  await ui($ => $('enabled').click());
+  assert.ok(await result());
+  for (const change of [{talkStatus:''}, {talkStatus:'toString'}, {connected:false}, {voice:false}]) {
+    Object.assign(state, change);
+    await until(async () => await result() === '', 'hide stale diagnostics ' + JSON.stringify(change));
+    Object.assign(state, {connected:true, voice:true, talkStatus:'audio'});
+    await until(async () => (await result()).includes('已接收音频'), 'resume diagnostics');
+  }
+  offline = true;
+  await until(async () => await result() === '' && await ui($ => $('openVoice').disabled), 'editor disconnected');
+  offline = false;
+  await until(async () => (await result()).includes('已接收音频'), 'editor reconnected');
+  await ui($ => $('sheet').close());
+  console.log('Push-to-talk status, hold duration, disabled voice and disconnect recovery passed.');
+}
+
 async function exercise({ui, load, send}) {
   await load(pathToFileURL(path.join(web, 'index.html')).href);
   for (const width of [320,390,768,1024,1280,1440,1920]) {
@@ -343,6 +382,7 @@ async function exercise({ui, load, send}) {
     $('sheet').close();
     $('openVoice').click();
     if (!$('inputMode').textContent.includes('未待命')) throw Error('input mode');
+    if (!$('talkResult').hidden) throw Error('offline talk result');
     $('sheet').close();
     if (!$('firstEdit').disabled && $('first').value) {
       $('firstEdit').click();
@@ -473,6 +513,7 @@ async function exercise({ui, load, send}) {
     if ($('pages').children.length !== 12) throw Error('legacy rollback');
   });
   console.log('Fan calibration, nickname drafts, saved mappings and old presets passed.');
+  await exerciseTalkStatus({ui});
 }
 
 const fixture = http.createServer((req, res) => serve(req, res).catch(error => {
