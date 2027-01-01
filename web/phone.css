@@ -1,0 +1,62 @@
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent }
+[hidden] { display: none !important }
+body {
+  background: #000;
+  color: #acbed6;
+  font-family: SPHan, "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 0;
+  height: 100vh;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+#display { position: relative; width: 100vw; height: 50vw }
+@media (min-aspect-ratio: 2/1) {
+  #display { width: 200vh; height: 100vh }
+}
+canvas { display: block; width: 100%; height: 100% }
+button { font: inherit; color: inherit; border: 0; padding: 0; background: transparent }
+button:focus-visible { outline: 2px solid #69e3ff }
+.hotspot { position: absolute; top: 0; height: 13.4% }
+#microphone { left: 47.7%; width: 18.1% }
+#clock { left: 66.2%; width: 33.8% }
+#hint {
+  position: absolute;
+  bottom: 0.4%;
+  width: 100%;
+  text-align: center;
+  font-size: 2.8vmin;
+  line-height: 1.9;
+  color: #b8c6da;
+  background: #000;
+  pointer-events: none;
+}
+#disconnected {
+  position: absolute;
+  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  background: #000;
+}
+h1 { color: #69e3ff; font: 500 5.2vmin monospace; margin: 0 }
+p { font-size: 3.5vmin; margin: 2vmin 0 0 }
+#settings {
+  position: absolute;
+  right: 2%;
+  top: 3%;
+  padding: 2vmin 3.2vmin;
+  font-size: 3.1vmin;
+  color: #69e3ff;
+  background: #0a1722;
+  border-radius: 1.6vmin;
+}
