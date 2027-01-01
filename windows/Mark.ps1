@@ -2,16 +2,26 @@ param([Parameter(Mandatory=$true)][string]$Path)
 Add-Type -AssemblyName System.Drawing
 $bmp=[Drawing.Bitmap]::new(128,128)
 $g=[Drawing.Graphics]::FromImage($bmp)
-$blue=[Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(83,155,255))
+$rim=[Drawing.Pen]::new([Drawing.ColorTranslator]::FromHtml('#53F5E0'),4)
+$pulse=[Drawing.Pen]::new([Drawing.ColorTranslator]::FromHtml('#B693FF'),4)
+$outline=[Drawing.Drawing2D.GraphicsPath]::new()
 try {
-  $g.Clear([Drawing.Color]::FromArgb(17,23,34))
+  $g.Clear([Drawing.Color]::Black)
   $g.SmoothingMode=[Drawing.Drawing2D.SmoothingMode]::AntiAlias
-  $g.ScaleTransform(128/44,128/44)
-  $points=foreach($xy in '9,10','35,10','31,15','14,15','14,19','35,19','35,34','9,34','13,29','30,29','30,24','9,24'){
+  $g.ScaleTransform(2,2)
+  $outline.AddArc(5,5,26,26,180,90)
+  $outline.AddArc(33,5,26,26,270,90)
+  $outline.AddArc(33,33,26,26,0,90)
+  $outline.AddArc(5,33,26,26,90,90)
+  $outline.CloseFigure()
+  $g.DrawPath($rim,$outline)
+  $pulse.StartCap=$pulse.EndCap=[Drawing.Drawing2D.LineCap]::Round
+  $pulse.LineJoin=[Drawing.Drawing2D.LineJoin]::Round
+  $points=foreach($xy in '13,34','22,34','27,20','35,45','41,28','45,34','51,34'){
     $pair=$xy.Split(',')
     [Drawing.Point]::new([int]$pair[0],[int]$pair[1])
   }
-  $g.FillPolygon($blue,[Drawing.Point[]]$points)
+  $g.DrawLines($pulse,[Drawing.Point[]]$points)
   $png=[IO.MemoryStream]::new()
   $bmp.Save($png,[Drawing.Imaging.ImageFormat]::Png)
   $file=[IO.BinaryWriter]::new([IO.File]::Create($Path))
@@ -21,4 +31,4 @@ try {
     $file.Write([int]22)
     $file.Write([byte[]]$png.ToArray())
   } finally {$file.Dispose();$png.Dispose()}
-} finally {$blue.Dispose();$g.Dispose();$bmp.Dispose()}
+} finally {$rim.Dispose();$pulse.Dispose();$outline.Dispose();$g.Dispose();$bmp.Dispose()}

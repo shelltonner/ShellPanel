@@ -24,6 +24,7 @@ final class Session extends Thread implements Microphone.Output {
         void frame(Session session, String json);
         void disconnected(Session session, String message, boolean retry);
         void microphoneError(Session session);
+        void level(Session session, double peak);
     }
 
     private final ConnectivityManager connectivity;
@@ -39,6 +40,8 @@ final class Session extends Thread implements Microphone.Output {
     private volatile boolean available;
     private volatile boolean revoking;
     private volatile long lastSeen;
+    private long lastMeter;
+    private volatile boolean armedByUser;
     private DataOutputStream stream;
 
     Session(ConnectivityManager connectivity, Listener listener, Peer peer, boolean pairing) {
@@ -122,7 +125,9 @@ final class Session extends Thread implements Microphone.Output {
                 if (frame.optBoolean("displayStatus", false)) send(view, null);
                 if (!canTalk(view)) mic.disable();
                 String actual = mic.update(talk, state);
-                if ("off".equals(actual) && !"off".equals(state)) actual = "muted";
+                if ("off".equals(actual) && !"off".equals(state)) {
+                    actual = armedByUser ? "muted" : "disconnected";
+                }
                 // Only report capture after the audio device has actually started.
                 send("live".equals(actual) ? -4 : "muted".equals(actual) ? -3 :
                         "ready".equals(actual) ? -2 : 0, null);
@@ -155,6 +160,11 @@ final class Session extends Thread implements Microphone.Output {
 
     @Override public void audio(int talk, byte[] buffer) throws IOException {
         send(talk, buffer);
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastMeter >= 40 && mic.active(talk) && canTalk(display)) {
+            lastMeter = now;
+            listener.level(this, PowerPolicy.level(buffer));
+        }
     }
 
     @Override public void failed() {
@@ -175,7 +185,9 @@ final class Session extends Thread implements Microphone.Output {
     }
 
     boolean toggle() {
-        return hasAudio() && mic.toggle();
+        if (!hasAudio()) return false;
+        armedByUser = true;
+        return mic.toggle();
     }
 
     void mute() {

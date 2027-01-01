@@ -72,6 +72,7 @@ if ($Target -ne 'Windows'){
   $private=Join-Path $root 'local'
   New-Item -ItemType Directory -Force $classes,$assets,$private | Out-Null
   foreach($f in 'phone.html','phone.css','panel.js','clock.ttf','mono.ttf','han.woff2'){ Copy-Item -LiteralPath "web\$f" -Destination $assets }
+  Copy-Item -LiteralPath 'android\panel-ui.ttf' -Destination $assets
   Copy-Item -LiteralPath 'licenses' -Destination "$assets\licenses" -Recurse
   $src=Get-ChildItem android -File -Filter '*.java' | Select-Object -ExpandProperty FullName
   & "$bin\javac.exe" -encoding UTF-8 -parameters -Xlint:-options --release 8 -cp "$sdk;$core" -d $classes @src

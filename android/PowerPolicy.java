@@ -1,38 +1,43 @@
 package io.shellpanel.monitor;
 
-/** Pure decisions; use elapsedRealtime, never wall time or the PC sensor clock. */
+/** Decisions shared by the activity, the foreground service and the JVM tests. */
 final class PowerPolicy {
-    static final long GRACE_MS = 30_000L, NORMAL_GRACE_MS = 60_000L;
+    static final long NORMAL_GRACE_MS = 60_000L;
+    static final long LEASE_MS = 120_000L;
     private boolean online;
-    private long lostAt = -1;
 
-    void connected() {
-        online = true;
-        lostAt = -1;
+    void connected() { online = true; }
+    void reset() { online = false; }
+
+    boolean keepOn(boolean dedicated, boolean display) {
+        return !dedicated || (display && online);
     }
 
-    void disconnected(long now) {
-        if (online) lostAt = now;
-        online = false;
+    boolean mayWatch(boolean dedicated, boolean display, boolean paused, boolean userLeft) {
+        return dedicated && display && !paused && !userLeft && !online;
     }
 
-    void reset() {
-        online = false;
-        lostAt = -1;
+    // Visibility is independent of the decision to turn a dark screen on.
+    static boolean preview(boolean dedicated, boolean allowed, boolean display, boolean userLeft) {
+        return dedicated && allowed && display && !userLeft;
     }
 
-    int seconds(long now) {
-        if (online || lostAt < 0) return 0;
-        long left = GRACE_MS - Math.max(0, now - lostAt);
-        return left <= 0 ? 0 : (int) ((left + 999) / 1000);
+    static boolean needCpu(boolean powered, boolean display, boolean watching, boolean waitingForPeer) {
+        return powered && display && (watching || waitingForPeer);
     }
 
-    boolean keepOn(boolean dedicated, boolean display, long now) {
-        return !dedicated || (display && (online || seconds(now) > 0));
+    static long retryDelay(int retries, boolean watching, boolean powered) {
+        long cap = powered ? 4000 : watching ? 30000 : 8000;
+        return Math.min(cap, 800L << Math.min(6, Math.max(0, retries)));
     }
 
-    boolean mayWatch(boolean dedicated, boolean display, boolean paused, boolean userLeft, long now) {
-        return dedicated && display && !paused && !userLeft && !online && seconds(now) == 0;
+    static double level(byte[] pcm) {
+        int peak = 0;
+        for (int i = 1; i < pcm.length; i += 2) {
+            int sample = (pcm[i] << 8) | (pcm[i-1] & 255);
+            peak = Math.max(peak, Math.abs(sample));
+        }
+        return peak / 32768.0;
     }
 
     static boolean retainNormal(boolean dedicated, boolean display, boolean paused,

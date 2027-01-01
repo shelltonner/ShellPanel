@@ -14,7 +14,7 @@ using System.Windows.Forms;
 internal static class Checks {
     static int count;
     static void Check(bool test,string msg){if(!test)throw new Exception(msg);count++;}
-    static void Invalid(Action action){try{action();}catch(ArgumentException){count++;return;}throw new Exception("Expected rejection");}
+    static void Invalid(Action action){try{action();}catch(ArgumentException){count++;return;}throw new Exception("Expected rejection: "+action.Method.Name);}
     const BindingFlags Private=BindingFlags.NonPublic|BindingFlags.Instance;
     static FieldInfo Field(string name){return typeof(Link).GetField(name,Private);}
     static string Exchange(Link link,string command,bool frame,bool revoke,MonitorState state=null,bool badStatus=false){
@@ -131,6 +131,41 @@ internal static class Checks {
         pressed.Remove(Keys.F16);Check(!win.Update(down),"main released");
     }
 
+    static void RawShortcutChecks(){
+        var combo=new TalkShortcut("Ctrl+A");
+        Func<Keys,bool> consumed=k=>false;
+        combo.Listen(consumed);
+        Check(!combo.Accepts(Keys.B)&&combo.Accepts(Keys.ControlKey)&&combo.Accepts(Keys.A),
+            "physical detector filters to selected key and modifiers");
+        Check(!combo.PhysicalKey(Keys.LControlKey,true,1),"modifier alone stays quiet");
+        Check(combo.PhysicalKey(Keys.A,true,2),"shared chord works with async state suppressed");
+        Check(combo.StillHeld(consumed,1200),"do not lose consumed chord before initial repeat");
+        Check(combo.PhysicalKey(Keys.A,true,1300)&&combo.StillHeld(consumed,2800),"physical repeat renews hold");
+        Check(!combo.PhysicalKey(Keys.A,false,2900),"physical break immediately stops");
+        Check(combo.PhysicalKey(Keys.A,true,3000),"next main press with retained Ctrl");
+        Check(!combo.PhysicalKey(Keys.ControlKey,false,3001),"release modifier immediately");
+        Check(!combo.PhysicalKey(Keys.ControlKey,true,3002)&&!combo.PhysicalKey(Keys.A,true,3003),
+              "no auto restart on modifier return or typematic");
+        combo.PhysicalKey(Keys.A,false,3004);
+        Check(combo.PhysicalKey(Keys.A,true,3005),"physical re-press");
+        Check(!combo.StillHeld(consumed,4900),"missed break watchdog");
+        Check(!combo.PhysicalKey(Keys.A,true,5000),"late repeat cannot restart speech");
+        combo.Listen(k=>k==Keys.ControlKey || k==Keys.A);
+        Check(!combo.PhysicalKey(Keys.A,true,5001),"held key at registration");
+        combo.PhysicalKey(Keys.A,false,5002);
+        Check(combo.PhysicalKey(Keys.A,true,5003),"press after initial release");
+        Check(!combo.PhysicalKey(Keys.RWin,true,5004),"extra modifier stops immediately");
+        combo.Reset();
+        Check(!combo.StillHeld(consumed,5005)&&!combo.PhysicalKey(Keys.A,true,5006),"interrupt clears all remembered state");
+        var key=new TalkShortcut("F8");
+        key.Listen(consumed);
+        Check(key.PhysicalKey(Keys.F8,true,Int32.MaxValue-100),"physical single key");
+        Check(key.StillHeld(consumed,Int32.MinValue+100),"watchdog clock wraps");
+        Check(!key.StillHeld(consumed,Int32.MinValue+1800),"watchdog timeout after clock wrap");
+        key.Listen(consumed);
+        Check(key.PhysicalKey(Keys.F8,true,5001)&&key.StillHeld(k=>k==Keys.F8,13000),"normal non-repeating key");
+        Check(!key.PhysicalKey(Keys.F8,false,13001),"physical single key release");
+    }
     static void VerifyCapture(Editor editor,MonitorState state) {
         // Simulate a ready phone and a held key without opening any audio devices.
         var config=(Settings)typeof(MonitorState).GetField("config",Private).GetValue(state);
@@ -156,7 +191,16 @@ internal static class Checks {
         Check(state.Frame().Contains("\"mic\":\"live\""),"re-armed after release");
         state.PhoneStatus(-3);state.PhoneStatus(-2);state.SampleShortcut(f8);
         Check(state.Frame().Contains("\"talk\":0"),"mute stops and requires a fresh press");
-        state.SetConnection(false);config.voice=false;
+        state.SampleShortcut(none);state.SampleShortcut(f8);
+        state.InterruptShortcut();
+        Check(state.Frame().Contains("\"talk\":0"),"focus loss or session lock stops speech");
+        state.SampleShortcut(f8);
+        Check(state.Frame().Contains("\"talk\":0"),"no held key activation after interruption");
+        state.SampleShortcut(none);state.SampleShortcut(f8);
+        Check(state.Frame().Contains("\"mic\":\"live\""),"fresh key after focus returns");
+        state.SetConnection(false);
+        Check(state.Frame().Contains("\"talk\":0")&&state.Frame().Contains("\"level\":0"),"disconnect clears speech and measured level");
+        config.voice=false;
     }
     static void LoginChecks(){
         Check(Program.InTray(new[]{"--tray"})&&!Program.InTray(new string[0])&&
@@ -205,11 +249,91 @@ internal static class Checks {
         Check(state.Frame().Contains("\"mic\":\"live\""),"legacy reconnect clears prior lock state");
         state.SetConnection(false);cfg.voice=false;
     }
+    static void SensorChecks(){
+        var rows=Sensors.Parse("<id>FCPU</id><value>1201</value><id>FGPU1</id><value>1100</value>"+
+            "<id>DGPU1</id><value>67</value><id>FCHA1</id><value>0</value>"+
+            "<id>FGPU2</id><value>-1</value><id>TDIMMTS1</id><value>46</value>"+
+            "<id>DGPU8</id><value>112</value><id>FCHA2</id><value>1800</value>");
+        var max=new Dictionary<string,int>{{"FCPU",2000},{"FGPU1",2200},{"FCHA1",2000},{"FGPU2",3000},{"FCHA2",1200}};
+        var plain=Sensors.Display(rows.ToArray(),null);
+        Check(plain[0].needsMax && plain[0].unit=="%" && plain[0].rpm==1201 && plain[0].value==null,
+              "RPM alone has no invented fan percentage");
+        Check(plain[1].needsMax&&plain[1].nativePercent&&plain[1].rpm==1100&&plain[1].value==67,
+              "old GPU slot uses matching direct duty");
+        Check(plain[2].value==67&&!plain[2].needsMax&&plain[2].rpm==null,"direct reading");
+        Check(plain[5].label=="内存 1"&&plain[5].unit=="°C","memory label");
+        Check(!plain.Any(x=>x.id=="DGPU8"),"invalid native fan percentage");
+        var calibrated=Sensors.Display(rows.ToArray(),max);
+        Check(calibrated[0].value==60.1&&calibrated[1].value==67,"calibrated vs native");
+        Check(calibrated[3].value==0&&calibrated[4].value==null&&calibrated[6].value==100,"zero, invalid and capped");
+        Check(rows[0].value==1201&&rows[0].unit=="RPM","calibration leaves samples untouched");
+        Check(Sensors.Recommend(rows)[7][1]=="DGPU1","native default preferred");
+        Check(MonitorState.Peak(new byte[]{0,0,0,0})==0,"PCM silence");
+        Check(MonitorState.Peak(new byte[]{0,192,255,0})==0.5,"PCM negative signal");
+        Check(MonitorState.Peak(new byte[]{0,128})==1,"PCM negative full scale");
+    }
+
+    static void PresetChecks(){
+        var pages=Enumerable.Range(1,12).Select(i=>new Preset{name="旧页"+i,slots=Sensors.Recommend(new Sensor[0])}).ToArray();
+        var x=new Settings{presets=pages,hotkey="F8",device=""};
+        Invalid(()=>x.Check());
+        var legacy=Store.Decode<Settings>(Store.Json(new{x.presets,x.hotkey,x.device,revision=1}));
+        legacy.Check(12);
+        Check(legacy.aliases.Count==0 && legacy.fanMax.Count==0,"older settings have empty maps");
+        Invalid(()=>legacy.Check(11));
+        x.presets=pages.Take(10).ToArray();
+        x.Check();
+        Check(x.presets.Length==10,"ten pages allowed");
+        foreach(string bad in new[]{null," ","line\nbreak","<tag>",new String('x',21),"\u202eabc"}){
+            x.aliases["TCPU"]=bad;
+            Invalid(()=>x.Check());
+        }
+        x.aliases.Clear();
+        foreach(string bad in new[]{"invalid","T?","A\n","",new String('X',65)}){
+            x.aliases[bad]="A";Invalid(()=>x.Check());x.aliases.Clear();
+        }
+        foreach(int bad in new[]{0,-1,100001}){
+            x.fanMax["FCPU"]=bad;Invalid(()=>x.Check());
+        }
+        x.fanMax.Clear();
+        x.fanMax["TCPU"]=100;Invalid(()=>x.Check());x.fanMax.Clear();
+        x.aliases["TCPU"]=" 温度 ";x.fanMax["FCPU"]=100000;x.Check();
+        Check(x.aliases["TCPU"]=="温度","alias trimmed");
+        // Exercise the actual save path including old profiles with 11 or 12 pages.
+        string original=Store.Root;
+        try{
+            Store.Root=Path.Combine(original,"migration");
+            Store.Put("settings.json",Encoding.UTF8.GetBytes(Store.Json(legacy)));
+            using(var state=new MonitorState(false)){
+                Check(Store.Decode<Settings>(state.Frame()).presets.Length==12,"all legacy pages loaded");
+                var next=Store.Decode<Settings>(Store.Json(legacy));
+                Check(state.Save(next),"preserve 12 pages");
+                next.presets=pages.Take(11).ToArray();Check(state.Save(next),"reduce to 11");
+                next.presets=pages;Invalid(()=>state.Save(next));
+                next.presets=x.presets;Check(state.Save(next),"reduce to 10");
+                next.presets=pages.Take(11).ToArray();Invalid(()=>state.Save(next));
+                x.revision=next.revision;
+                Check(state.Save(x),"commit hand-edited calibrations");
+                var oldEditor=Store.Decode<Settings>(Store.Json(new{x.presets,x.hotkey,x.device,x.revision}));
+                Check(state.Save(oldEditor),"older editor payload still accepted");
+            }
+            using(var state=new MonitorState(false)){
+                var cfg=(Settings)typeof(MonitorState).GetField("config",Private).GetValue(state);
+                Check(cfg.aliases["TCPU"]=="温度"&&cfg.fanMax["FCPU"]==100000,"older editor preserves new fields");
+                var preserved=Store.Decode<Settings>(state.Frame()).presets;
+                Check(preserved.Length==10 && preserved[9].name=="旧页10","migration persists existing names");
+            }
+        }finally{Store.Root=original;}
+    }
+
     static void Run(string[] args){
         if(args.Length!=1||Directory.Exists(args[0]))throw new Exception("Test needs a new disposable profile");
         Store.Root=args[0];Program.Register();
         ShortcutChecks();
+        RawShortcutChecks();
         LoginChecks();
+        SensorChecks();
+        PresetChecks();
         var data=Sensors.Parse("<id>TCPU</id><label>CPU</label><value>62,5</value>"+
           "<id>TGPU2</id><value>54</value><id>SGPU2UTI</id><value>30</value>"+
           "<id>TDIMMTS3</id><value>51</value><id>SNIC5ULRATE</id><value>2048</value>"+
@@ -233,16 +357,34 @@ internal static class Checks {
             Check(Call(editor,"/",200).Contains("ShellPanel"),"embedded editor");
             Call(editor,"/api/state",403,null,false);
             Check(Call(editor,"/api/state",200).Contains("\"revision\":0"),"first use");
-            Check(state.Frame().Contains("日常")&&state.Frame().Contains("游戏")&&state.Frame().Contains("散热"),"starter presets");
+            var initial=Store.Decode<Settings>(state.Frame());
+            Check(initial.presets.Select(p=>p.name).SequenceEqual(new[]{"1","2","3"}),"numeric starter presets");
             Check(!state.Frame().Contains("模拟专用页"),"draft isolated");
+            Check(state.State(link).Contains("\"inputMode\":\"off\""),"keyboard off by default");
+            using(var window=new TalkInput(state)){
+                Check(window.Handle!=IntPtr.Zero&&!window.Listening,"message window created without keyboard registration");
+            }
             VerifyCapture(editor,state);
             VerifyView(state);
             draft.hotkey="Ctrl+Alt+Delete";
             Call(editor,"/api/save",400,Store.Json(draft));
             draft.hotkey="Ctrl+Shift+V";
+            draft.aliases=new Dictionary<string,string>{{"TCPU","核心温度"},{"TOTHER","未选择的私有传感器"}};
+            draft.fanMax=new Dictionary<string,int>{{"FCPU",2400}};
+            state.Sample(Sensors.Parse("<id>TCPU</id><value>52</value><id>FCPU</id><value>1200</value>"+
+                "<id>TOTHER</id><value>92</value><id>SVREFRATE</id><value>60</value>"));
             var json=Store.Json(draft);
+            foreach(var bad in new[]{"1.5","true","null","-3","0","100001"}){
+                Call(editor,"/api/save",400,json.Replace("\"FCPU\":2400","\"FCPU\":"+bad));
+            }
             Call(editor,"/api/save",200,json);
             Check(state.Frame().Contains("模拟专用页"),"save pushed");
+            string wire=state.Frame(),editorState=Call(editor,"/api/state",200);
+            Check(wire.Contains("核心温度") && wire.Contains("\"unit\":\"%\"") && wire.Contains("\"value\":50"),"saved alias and calibrated fan");
+            Check(!wire.Contains("TOTHER")&&!wire.Contains("未选择的私有传感器")&&!wire.Contains("\"rpm\"")&&
+                !wire.Contains("aliases")&&!wire.Contains("fanMax")&&!wire.Contains("needsMax"),"phone excludes raw settings and hidden labels");
+            Check(editorState.Contains("CPU 温度")&&editorState.Contains("\"rpm\":1200")&&editorState.Contains("\"needsMax\":true")
+                &&editorState.Contains("\"FCPU\":2400")&&editorState.Contains("\"TCPU\":\"核心温度\""),"editor retains originals for future edits");
             Call(editor,"/api/save",409,json);
             Call(editor,"/api/save",400,"{}");
             Call(editor,"/api/pair",400,"{\"address\":\"127.0.0.1\"}");
@@ -274,6 +416,7 @@ internal static class Checks {
             Check(state.Frame().Contains("模拟专用页"),"settings survived restart");
             var saved=(Settings)typeof(MonitorState).GetField("config",Private).GetValue(state);
             Check(saved.hotkey=="Ctrl+Shift+V","shortcut survived restart");
+            Check(saved.aliases["TCPU"]=="核心温度" && saved.fanMax["FCPU"]==2400,"alias and fan limits survived restart");
             saved.voice=true;
             state.SetConnection(true);state.PhoneStatus(-2);state.SampleShortcut(k=>false);
             state.SampleShortcut(k=>k==Keys.V);

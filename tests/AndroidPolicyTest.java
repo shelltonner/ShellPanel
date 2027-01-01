@@ -128,57 +128,34 @@ public final class AndroidPolicyTest {
 
     private static void verifyPowerPolicy() {
         PowerPolicy policy = new PowerPolicy();
-        // An unconnected display can sleep, even if its first connection failed.
-        policy.disconnected(0L);
-        check(policy.seconds(0L) == 0);
-        check(!policy.keepOn(true, true, 0L));
-        check(policy.mayWatch(true, true, false, false, 0L));
-        check(policy.keepOn(false, true, 0L));
-        check(policy.keepOn(false, false, 0L));
-
-        // Test elapsedRealtime starting at zero and well past the 32-bit boundary.
-        for (long start : new long[]{0L, 5_000_000_000L}) {
+        check(!policy.keepOn(true, true));
+        check(policy.keepOn(false, true));
+        check(policy.keepOn(false, false));
+        for (int n = 0; n < 3; n++) {
             policy.connected();
-            check(policy.seconds(start) == 0);
-            check(policy.keepOn(true, true, start));
-            check(!policy.keepOn(true, false, start));
-            check(!policy.mayWatch(true, true, false, false, start));
-
-            policy.disconnected(start);
-            check(policy.seconds(start) == 30);
-            check(policy.seconds(start + 999) == 30);
-            check(policy.seconds(start + 1000) == 29);
-            policy.disconnected(start + 1600);
-            check(policy.seconds(start + 1600) == 29);
-            check(policy.seconds(start + 29999) == 1);
-            check(policy.keepOn(true, true, start + 29999));
-            check(!policy.keepOn(true, false, start + 29999));
-            check(!policy.mayWatch(true, true, false, false, start + 29999));
-
-            policy.disconnected(start + 30000);
-            check(policy.seconds(start + 30000) == 0);
-            check(!policy.keepOn(true, true, start + 30000));
-            check(policy.keepOn(false, true, start + 30000));
-            check(policy.mayWatch(true, true, false, false, start + 30000));
-            check(policy.seconds(start + 60000) == 0);
-
-            // A successful reconnect cancels the old deadline and gives a fresh grace period.
-            policy.connected();
-            policy.disconnected(start + 60000);
-            check(policy.seconds(start + 65000) == 25);
-            policy.connected();
-            check(policy.seconds(start + 65000) == 0);
-            check(policy.keepOn(true, true, start + 90000));
-            policy.disconnected(start + 90000);
-            check(policy.seconds(start + 90000) == 30);
+            check(policy.keepOn(true, true));
+            check(!policy.keepOn(true, false));
+            check(!policy.mayWatch(true, true, false, false));
             policy.reset();
-            check(policy.seconds(start + 90001) == 0);
-            check(!policy.keepOn(true, true, start + 90001));
-            policy.connected();
-            policy.reset();
-            policy.disconnected(start + 91000);
-            check(policy.seconds(start + 91000) == 0);
+            check(!policy.keepOn(true, true)); // no extra off-delay
+            check(policy.mayWatch(true, true, false, false));
         }
+        for (int mask = 0; mask < 16; mask++) {
+            boolean a=(mask & 1)!=0, b=(mask & 2)!=0, c=(mask & 4)!=0, d=(mask & 8)!=0;
+            check(PowerPolicy.preview(a,b,c,d) == (a && b && c && !d));
+            check(PowerPolicy.needCpu(a,b,c,d) == (a && b && (c || d)));
+        }
+        // A user woke the screen before the first frame. Still show the opted-in preview.
+        check(PowerPolicy.preview(true,true,true,false) && !PowerPolicy.mayWake(true,true,true,false));
+        check(!PowerPolicy.preview(true,false,true,false) && PowerPolicy.mayWake(true,false,true,false));
+        check(PowerPolicy.retryDelay(0,true,true)==800);
+        check(PowerPolicy.retryDelay(999,true,true)==4000);
+        check(PowerPolicy.retryDelay(999,true,false)==30000);
+        check(PowerPolicy.retryDelay(999,false,false)==8000);
+        check(PowerPolicy.level(new byte[]{0,0,0,0})==0);
+        check(PowerPolicy.level(new byte[]{0,64})==0.5);
+        check(PowerPolicy.level(new byte[]{0,-128,0,0})==1);
+        check(PowerPolicy.level(new byte[]{-1,-1,0,-64})==0.5);
 
         // Exercise every combination of the background and screen-wake gates.
         for (int flags = 0; flags < 64; flags++) {
@@ -197,7 +174,7 @@ public final class AndroidPolicyTest {
             boolean paused = (flags & 4) != 0;
             boolean userLeft = (flags & 8) != 0;
             boolean watch = dedicated && display && !paused && !userLeft;
-            check(policy.mayWatch(dedicated, display, paused, userLeft, 42L) == watch);
+            check(policy.mayWatch(dedicated, display, paused, userLeft) == watch);
         }
         for (int flags = 0; flags < 16; flags++) {
             boolean armed = (flags & 1) != 0;

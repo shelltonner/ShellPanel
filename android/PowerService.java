@@ -21,11 +21,49 @@ public final class PowerService extends Service {
     private static WeakReference<MonitorActivity> owner = new WeakReference<>(null);
     private static PowerService instance;
     private static boolean awake;
+    private PowerManager.WakeLock cpu;
+    private long expires;
+    private static boolean inStandby;
+
+    // The timeout also covers a lost owner or a wedged watchdog. Never keep the
+    // CPU awake on battery. The activity renews only while the user is waiting.
+    static void maintain(MonitorActivity activity, boolean needed, boolean standby) {
+        if (!running(activity)) return;
+        if (standby != inStandby) {
+            inStandby = standby;
+            instance.refresh();
+        }
+        if (!needed) { instance.dropCpu(); return; }
+        instance.holdCpu();
+    }
+
+    private void holdCpu() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now < expires - 30000L) return;
+        try {
+            if (cpu == null) {
+                cpu = getSystemService(PowerManager.class).newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK, "ShellPanel:display-retry");
+                cpu.setReferenceCounted(false);
+            }
+            cpu.acquire(PowerPolicy.LEASE_MS);
+            expires = now + PowerPolicy.LEASE_MS;
+        } catch (RuntimeException denied) {
+            expires = now + 60000L; // throttle a device that rejects the lease
+        }
+    }
+
+    private void dropCpu() {
+        expires = 0;
+        if (cpu != null && cpu.isHeld()) {
+            try { cpu.release(); } catch (RuntimeException ignored) { }
+        }
+    }
 
     static boolean begin(MonitorActivity activity) {
         if (owner.get() == activity) return true;
         owner = new WeakReference<>(activity);
-        awake = false;
+        awake = inStandby = false;
         try {
             activity.startForegroundService(new Intent(activity, PowerService.class));
             return true;
@@ -50,8 +88,12 @@ public final class PowerService extends Service {
     static void online(MonitorActivity activity, boolean ready) {
         if (!running(activity) || awake == ready) return;
         awake = ready;
+        instance.refresh();
+    }
+
+    private void refresh() {
         try {
-            instance.getSystemService(NotificationManager.class).notify(ID, instance.notice());
+            getSystemService(NotificationManager.class).notify(ID, notice());
         } catch (RuntimeException ignored) { /* System may withhold notifications. */ }
     }
 
@@ -65,7 +107,8 @@ public final class PowerService extends Service {
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
                 .setContentTitle("ShellPanel · 专用副屏")
-                .setContentText(awake ? "电脑已连接，点按返回面板" : "等待电脑连接，点按返回面板")
+                .setContentText(!awake ? "等待电脑连接，点按返回面板" : inStandby ?
+                        "已收到电脑数据，点按查看最新状态" : "电脑已连接，点按返回面板")
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .setContentIntent(show).setOnlyAlertOnce(true).setOngoing(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -94,12 +137,14 @@ public final class PowerService extends Service {
     }
 
     private void finishService() {
+        dropCpu();
         if (instance == this) instance = null;
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }
 
     @Override public void onDestroy() {
+        dropCpu();
         if (instance == this) {
             instance = null;
             MonitorActivity activity = owner.get();

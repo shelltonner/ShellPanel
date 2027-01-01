@@ -3,7 +3,8 @@ using System.Collections.Generic;
 using System.Windows.Forms;
 
 // A push-to-talk shortcut has exactly one main key and an optional modifier set.
-// No keyboard hook: while armed, sample just that key and the modifier state.
+// Both the raw keyboard path and the polling fallback share the same release gate.
+// Retain only the bound main key and the modifier mask, never a sequence of input.
 internal sealed class TalkShortcut {
     [Flags] enum Mods { None=0, Ctrl=1, Alt=2, Shift=4, Win=8 }
     static readonly Dictionary<string,Keys> KeysByName = BuildKeys();
@@ -56,17 +57,67 @@ internal sealed class TalkShortcut {
 
     // A release is required after reconnect, recording, changing the shortcut,
     // or losing a modifier. Releasing an unrelated modifier must not start speech.
-    internal void Reset(){armed=false;held=false;}
-    internal bool Update(Func<Keys,bool> down) {
-        if(!down(main)){armed=true;held=false;return false;}
-        if(!armed&&!held)return false;
+    bool physical;
+    Mods modifiers;
+    int lastMake;
+    internal void Reset(){
+        armed=held=physical=false;
+        modifiers=Mods.None;
+        lastMake=0;
+    }
+
+    static Mods ReadModifiers(Func<Keys,bool> down){
         Mods actual=Mods.None;
         if(down(Keys.ControlKey))actual|=Mods.Ctrl;
         if(down(Keys.Menu))actual|=Mods.Alt;
         if(down(Keys.ShiftKey))actual|=Mods.Shift;
         if(down(Keys.LWin)||down(Keys.RWin))actual|=Mods.Win;
+        return actual;
+    }
+    bool Apply(bool pressed,Mods actual){
+        if(!pressed){armed=true;held=false;return false;}
+        if(!armed&&!held)return false;
         armed=false;
         held=actual==required;
+        return held;
+    }
+    internal bool Update(Func<Keys,bool> down){
+        bool pressed=down(main);
+        return Apply(pressed,pressed?ReadModifiers(down):Mods.None);
+    }
+    static Mods Modifier(Keys key){
+        switch(key){
+            case Keys.ControlKey:case Keys.LControlKey:case Keys.RControlKey:return Mods.Ctrl;
+            case Keys.Menu:case Keys.LMenu:case Keys.RMenu:return Mods.Alt;
+            case Keys.ShiftKey:case Keys.LShiftKey:case Keys.RShiftKey:return Mods.Shift;
+            case Keys.LWin:case Keys.RWin:return Mods.Win;
+            default:return Mods.None;
+        }
+    }
+
+    internal void Listen(Func<Keys,bool> down){
+        Reset();
+        modifiers=ReadModifiers(down);
+        physical=down(main);
+        armed=!physical;
+    }
+    internal bool Accepts(Keys key){return key==main||Modifier(key)!=Mods.None;}
+    internal bool PhysicalKey(Keys key,bool pressed,int now){
+        if(key==main){
+            physical=pressed;
+            if(pressed)lastMake=now;
+            return Apply(physical,modifiers);
+        }
+        Mods flag=Modifier(key);
+        if(flag==Mods.None)return held;
+        if(pressed)modifiers|=flag;
+        else modifiers&=~flag;
+        return held && Apply(physical,modifiers);
+    }
+    // Secure desktops, an unplugged device or a stalled UI can hide the break
+    // packet. Allow the normal key-repeat delay for a key consumed by another app.
+    internal bool StillHeld(Func<Keys,bool> down,int now){
+        if(held && !down(main) && unchecked((uint)(now-lastMake))>1800)Reset();
         return held;
     }
 }

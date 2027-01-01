@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="referrer" content="no-referrer">
+  <meta name="shellpanel-support" content="">
   <title>ShellPanel · 面板编辑</title>
   <link rel="stylesheet" href="./editor.css">
   <script defer src="./panel.js"></script>
@@ -12,6 +13,8 @@
 </head>
 <body>
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6c-2-2-6-2-10-1v14c4-1 8-1 10 1 2-2 6-2 10-1V5c-4-1-8-1-10 1Zm0 0v14"/></symbol>
+    <symbol id="heart" viewBox="0 0 24 24"><path d="M12 21 3.3 12.4A5.6 5.6 0 0 1 11.2 4.5l.8.8.8-.8a5.6 5.6 0 0 1 7.9 7.9Z"/></symbol>
     <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
     <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4m-3 0h6"/></symbol>
     <symbol id="qr" viewBox="0 0 24 24"><path d="M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h3v3h-3zm6 0h1v4m-7 2v1h3m3 0h1"/></symbol>
@@ -30,13 +33,22 @@
   <header class="bar">
     <div class="wrap top">
       <div class="brand">
-        <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M3 7a3 3 0 0 1 3-3h23l-4 5H8v4h18a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H3l4-5h17v-5H6a3 3 0 0 1-3-3z"/></svg>
+        <svg width="38" height="38" viewBox="0 0 64 64" aria-hidden="true">
+          <rect x="5" y="5" width="54" height="54" rx="13" fill="#000" stroke="#53f5e0" stroke-width="4"/>
+          <path d="M13 34 H22 L27 20 L35 45 L41 28 L45 34 H51" fill="none" stroke="#b693ff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
         ShellPanel
       </div>
-      <span class="mode" id="mode"></span>
-      <nav aria-label="设备设置">
-        <button class="quiet" id="openVoice" disabled><svg><use href="#mic"/></svg>麦克风</button>
+      <div class="statuses">
+        <span class="mode" id="mode" hidden></span>
+        <button id="openSource" class="quiet" aria-label="AIDA64 数据源与读取设置"><span id="sourceDot" class="dot"></span><span id="sourceLabel">AIDA64</span></button>
+        <span class="phoneState"><span id="phoneDot" class="dot"></span><span id="sync" role="status">正在连接</span></span>
+        <button class="quiet" id="openVoice" disabled><svg><use href="#mic"/></svg><span id="micStatus">麦克风</span></button>
+      </div>
+      <nav aria-label="配对与帮助">
         <button id="openPair" disabled><svg><use href="#qr"/></svg><span id="pairLabel">配对手机</span></button>
+        <button class="quiet" id="openGuide"><svg><use href="#book"/></svg>使用手册</button>
+        <button class="quiet" id="openSupport"><svg><use href="#heart"/></svg>捐赠</button>
       </nav>
     </div>
   </header>
@@ -54,23 +66,20 @@
     <div id="workspace" hidden>
       <div class="presets">
         <div id="pages" role="group" aria-label="选择预设"></div>
-        <button id="create" class="quiet"><svg><use href="#plus"/></svg>新建</button>
-        <div class="tools">
-          <button class="quiet" id="rename" title="重命名当前预设" aria-label="重命名当前预设"><svg><use href="#pen"/></svg></button>
-          <button class="quiet danger" id="remove" title="删除当前预设" aria-label="删除当前预设"><svg><use href="#delete"/></svg></button>
-        </div>
+        <button id="create" aria-label="复制当前预设" title="复制当前预设，最多 10 套"><svg><use href="#plus"/></svg></button>
+        <button class="quiet danger" id="remove" title="删除当前预设" aria-label="删除当前预设"><svg><use href="#delete"/></svg></button>
       </div>
       <div class="work">
         <section class="preview">
           <div class="row">
-            <h2>面板预览</h2>
+            <h2><svg><use href="#pulse"/></svg>面板预览</h2>
             <button class="quiet link" id="viewSaved"><svg><use href="#mobile"/></svg>手机视图</button>
           </div>
           <div class="bezel">
-            <canvas id="panel" aria-label="面板预览，可在右侧选择编辑位置"></canvas>
+            <canvas id="panel" aria-label="面板预览，点选读数或曲线图可编辑对应位置"></canvas>
           </div>
           <div class="row details">
-            <span>点击上方读数或曲线图，更换监控项目。</span>
+            <span>点选读数或图表，再编辑监控项目。</span>
             <span id="pageCount"></span>
           </div>
         </section>
@@ -85,20 +94,26 @@
           </div>
           <div class="lineInput">
             <label for="first" id="firstLabel">第一条曲线</label>
-            <select id="first"></select>
+            <div class="measure">
+              <select id="first"></select>
+              <button id="firstEdit" type="button" title="设置显示名称或标定风扇" aria-label="编辑第一项显示名称"><svg><use href="#pen"/></svg></button>
+            </div>
             <output for="first" id="firstValue"></output>
           </div>
           <div class="lineInput" id="secondBox">
             <label for="second">第二条曲线<span class="optional">可选</span></label>
-            <select id="second"></select>
+            <div class="measure">
+              <select id="second"></select>
+              <button id="secondEdit" type="button" title="设置显示名称或标定风扇" aria-label="编辑第二项显示名称"><svg><use href="#pen"/></svg></button>
+            </div>
             <output for="second" id="secondValue"></output>
           </div>
           <p id="scale"></p>
         </section>
       </div>
       <footer class="row">
-        <button id="openSource" class="quiet"><span id="sourceDot" class="dot"></span><span id="sourceLabel"></span><svg><use href="#info"/></svg></button>
-        <span id="sync"></span>
+        <span id="saveHint"></span>
+        <span>手机左右滑动切换预设，长按画面 3 秒进入设置。</span>
       </footer>
     </div>
     <noscript>请在支持 JavaScript 的浏览器中打开编辑器。</noscript>
@@ -106,12 +121,56 @@
   <dialog id="sheet" aria-labelledby="sheetTitle">
     <div class="row modalHeader"><h2 id="sheetTitle"></h2><button class="quiet" data-close aria-label="关闭"><svg><use href="#close"/></svg></button></div>
     <div class="modalBody">
-      <form id="nameForm" hidden>
-        <label for="name">预设名称</label>
-        <input id="name" type="text" maxlength="20" required autocomplete="off">
-        <p id="nameHint"></p>
-        <div class="actions"><button type="button" data-close>取消</button><button id="nameOk" class="primary">确定</button></div>
+      <form id="sensorForm" hidden>
+        <p id="originalName"></p>
+        <label for="alias">显示名称<span class="optional">所有预设共用</span></label>
+        <input id="alias" type="text" maxlength="20" autocomplete="off" aria-describedby="aliasHelp">
+        <p id="aliasHelp">最多 20 个字符，留空使用默认名称。保存后所有预设和手机都会同步。</p>
+        <div id="fanBox" hidden>
+          <label for="fanMax">额定最高转速<span class="optional">转/分</span></label>
+          <input id="fanMax" type="text" inputmode="numeric" maxlength="6" placeholder="按风扇规格填写" autocomplete="off" aria-describedby="fanHelp">
+          <p id="fanHelp"></p>
+        </div>
+        <div class="sample"><span id="sampleLabel"></span><output id="sampleValue" for="alias fanMax"></output></div>
+        <div class="actions"><button type="button" data-close>取消</button><button id="addSensor" class="primary">加入草稿</button></div>
       </form>
+      <div id="guideBox" hidden>
+        <details open>
+          <summary>怎样将监控面板放到手机上？</summary>
+          <ol>
+            <li>手机和电脑连到同一局域网。在电脑点「配对手机」，选择手机能访问的网卡地址，生成二维码。</li>
+            <li>打开手机端 ShellPanel Open，允许扫码时使用相机，扫描电脑二维码。配对后可以自动重连。</li>
+            <li>在电脑选择顶部读数或图表，挑选监控项目。点铅笔修改名称或标定风扇。「保存预设」后手机收到更新。</li>
+          </ol>
+        </details>
+        <details>
+          <summary>怎样设置监控读数和风扇百分比？</summary>
+          <p>在 AIDA64 的「文件 → 设置 → 硬件监控 → 外部程序」启用共享内存。SP 会自动匹配共享读数。游戏帧率还需要 RTSS 采集数据。</p>
+          <p>风扇优先显示硬件提供的百分比。只有转速时，点监控项目旁的铅笔，填写厂商标注的额定最高转速。留空时显示「—」。</p>
+          <p>选中数字预设后点加号会复制当前布局，最多 10 套。选「手机视图」检查已保存的内容。离线演示的更改只在当前页面保留。</p>
+        </details>
+        <details>
+          <summary>手机怎么操作？</summary>
+          <p>左右滑动切换预设，点时间轮换 5 套配色。长按监控画面任意位置 3 秒打开「连接与显示」，在「显示模式」切换用途。也可以从等待页进入。</p>
+          <p>普通模式前台保持常亮，切到后台会停麦。固定使用时可选「专用副屏」。按引导选择连接通知和锁屏只读预览。若系统询问能否「在锁屏上显示」，可自行决定是否允许。错过授权时，请从「权限与后台运行」检查系统设置。</p>
+          <p>锁屏预览可能让旁人看到监控数据，手机仍保留系统锁屏。电脑断开后按系统设置息屏。若连接恢复时手机没有亮起，可手动亮屏或点连接通知。</p>
+        </details>
+        <details>
+          <summary>怎样让电脑端 SP 自动运行？</summary>
+          <p>右键点击 Windows 系统托盘中的 ShellPanel 图标，勾选「随 Windows 登录自动启动」。登录当前 Windows 账户后，SP 在托盘静默运行。双击图标打开编辑器，关闭网页后托盘仍保持连接。</p>
+        </details>
+        <details>
+          <summary>怎样和语音输入软件共用快捷键？</summary>
+          <p>在「麦克风」里启用按住说话，选择播放设备。选单键或组合键，点「加入草稿」，再保存预设。在语音输入软件中选择对应的录音通道，设置相同的按住说话快捷键。</p>
+          <p>手机点麦克风并授权，确认进入待命。先按住修饰键，再按主键，松开任一键就停麦。遇到其他软件拦截时可在菜单选键，或两边改用同一个较少用的功能键。</p>
+        </details>
+        <div class="actions"><button data-close>关闭</button></div>
+      </div>
+      <div id="supportBox" hidden>
+        <p>谢谢你支持 ShellPanel。欢迎分享使用体验，反馈时请注明手机型号、系统版本和遇到问题的操作步骤。</p>
+        <p id="supportHint">暂未开放收款。你也可以把 ShellPanel 推荐给需要监控副屏的朋友。</p>
+        <div class="actions"><button data-close>关闭</button><a id="supportLink" target="_blank" rel="noopener noreferrer" hidden>前往捐赠页面 ↗</a></div>
+      </div>
       <div id="confirmBox" hidden>
         <p id="confirmText"></p>
         <div class="actions"><button data-close>返回</button><button id="confirmAction" class="destructive"></button></div>
@@ -120,8 +179,8 @@
         <p id="pairHint"></p>
         <details id="displayHelp" hidden>
           <summary>如何让手机跟随电脑亮屏？</summary>
-          <p>在手机上长按时间 5 秒，或点等待页右上角的「连接与显示」，切换到「专用副屏」。</p>
-          <p>想让电脑登录后自动连接手机，可以右键点击系统托盘里的 ShellPanel 图标，勾选「登录后启动」。</p>
+          <p>在手机监控画面任意位置长按 3 秒，进入「连接与显示」→「显示模式」→「专用副屏」。按提示选择通知和锁屏只读预览，部分系统还需要在应用设置中允许锁屏显示。</p>
+          <p>右键点击 Windows 托盘里的 ShellPanel 图标，勾选「随 Windows 登录自动启动」，登录 Windows 时电脑端 SP 会在托盘自动运行。</p>
         </details>
         <div id="network">
           <label for="address">电脑局域网地址</label>
@@ -152,7 +211,8 @@
           </div>
           <p id="hotkeyHint" role="status"></p>
         </fieldset>
-        <p class="voiceNote">手机授权后点按麦克风进入待命。快捷键全局生效，松开任意组成键停止说话。建议选较少用的按键。</p>
+        <p id="inputMode"></p>
+        <p class="voiceNote">手机授权后点按麦克风进入待命。快捷键全局生效，松开任意组成键停止说话。与语音输入软件共用时，两边设为相同的按住说话快捷键。其他软件若独占按键，可一起改用 F8 等较少使用的键。</p>
         <details>
           <summary>怎样把手机用作电脑麦克风？</summary>
           <p>有声卡回环时，选择对应的播放通道。使用 VB-CABLE 时，这里选 CABLE Input，在语音软件中选 CABLE Output。</p>
@@ -177,7 +237,7 @@
           <strong id="savedName"></strong>
           <button id="next" aria-label="下一套预设"><svg><use href="#right"/></svg></button>
         </div>
-        <p>左右滑动切换已保存的预设。点时间换主题，点麦克风试切静音。</p>
+        <p>左右滑动切换已保存的预设。点时间切换配色，点麦克风可在这里模拟静音。</p>
       </div>
       <p id="modalError" role="alert" hidden></p>
     </div>

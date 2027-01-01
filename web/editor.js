@@ -6,8 +6,8 @@
   const demo = location.protocol === 'file:';
   const token = location.hash.slice(1);
   const sheet = $('sheet');
-  const boxes = ['nameForm', 'confirmBox', 'pairBox', 'voiceBox', 'sourceBox', 'phoneBox'];
-  const fields = ['presets', 'revision', 'voice', 'hotkey', 'device'];
+  const boxes = ['sensorForm', 'guideBox', 'supportBox', 'confirmBox', 'pairBox', 'voiceBox', 'sourceBox', 'phoneBox'];
+  const fields = ['presets', 'revision', 'voice', 'hotkey', 'device', 'aliases', 'fanMax'];
 
   function settings(state) {
     return clone(Object.fromEntries(fields.map(key => [key, state[key]])));
@@ -16,7 +16,7 @@
   // Only the standalone file uses simulated readings. Saving there lasts for this tab.
   function simulation() {
     const rows = [
-      ['TDIMMTS1', '内存条 1', '°C', 42, 2], ['TDIMMTS2', '内存条 2', '°C', 44, 2],
+      ['TDIMMTS1', '内存 1', '°C', 42, 2], ['TDIMMTS2', '内存 2', '°C', 44, 2],
       ['THDD1', '硬盘 1', '°C', 39, 3], ['THDD2', '硬盘 2', '°C', 37, 2],
       ['TCPU', 'CPU 温度', '°C', 58, 13], ['FCPU', 'CPU 风扇', 'RPM', 1260, 460],
       ['SCPUUTI', 'CPU 占用', '%', 32, 23], ['SGPU1UTI', 'GPU 1 占用', '%', 64, 29],
@@ -38,7 +38,8 @@
     cooling[8] = ['TCPU', 'TGPU1'];
     cooling[9] = ['FCPU', 'FGPU1'];
     let saved = {
-      presets: [{name:'日常', slots:defaults}, {name:'游戏', slots:games}, {name:'散热', slots:cooling}],
+      presets: [{name:'1', slots:defaults}, {name:'2', slots:games}, {name:'3', slots:cooling}],
+      aliases:{}, fanMax:{FCPU:2100},
       revision:1, hotkey:'F8', voice:false, device:''
     };
     return {
@@ -52,10 +53,14 @@
           const wave = .53 * Math.sin(t * .27) + .22 * Math.sin(t * .61)
                      + .12 * Math.sin(t * 1.6) + .13 * Math.sin(t * .08);
           const value = Number((base + spread * wave).toFixed(unit === 'MB/s' ? 2 : 0));
+          if (unit === 'RPM') {
+            const fan = {id, label, unit:'%', rpm:value, needsMax:true, value:null};
+            return project(fan, {}, saved.fanMax);
+          }
           return {id, label, unit, value};
         });
         return {...saved, sensors, at, defaults, online:true, paired:false, connected:false,
-          mic:saved.voice ? 'ready' : 'off', devices:['CABLE Input (VB-Audio Virtual Cable)', '演示声卡 · 回环通道'], addresses:[]};
+          mic:saved.voice ? 'ready' : 'off', level:0, devices:['CABLE Input (VB-Audio Virtual Cable)', '演示声卡 · 回环通道'], addresses:[]};
       }
     };
   }
@@ -65,6 +70,7 @@
   let editor, phone, sourceSignature, toastTimer, conflict = false, disconnected = false;
   let saving = false, generation = 0, theme = 0, muted = false;
   let originalSlots = new Map();
+  let editingSensor = '';
   let saveError = '';
   const slotButtons = [];
 
@@ -96,6 +102,7 @@
     for (const name of boxes) $(name).hidden = id !== name;
     $('sheetTitle').textContent = title;
     sheet.classList.toggle('wide', id === 'phoneBox');
+    sheet.classList.toggle('guide', id === 'guideBox');
     modalError('');
     if (!sheet.open) sheet.showModal();
   }
@@ -153,7 +160,7 @@
     $('dirty').hidden = !dirty;
     $('discard').disabled = !dirty || saving;
     $('saveAll').disabled = !dirty || saving || conflict || disconnected;
-    $('saveAll').title = demo ? '仅保存到本次演示' : '保存所有预设和麦克风设置，同步给已配对的手机';
+    $('saveAll').title = demo ? '仅保存到本次演示' : '保存布局、显示名称、风扇标定和麦克风设置，刷新已配对的手机';
   }
 
   function resetDraft() {
@@ -166,14 +173,35 @@
     render();
   }
 
+  // The same sensor shares its label and maximum across all presets.
+  // Keep the source catalog intact so each view can use its own unsaved or saved mapping.
+  function project(sensor, aliases, fanMax) {
+    const id = sensor.id;
+    const label = Object.hasOwn(aliases, id) ? aliases[id] : sensor.label || id;
+    if (!sensor.needsMax || sensor.nativePercent) return {...sensor, label};
+    const max = fanMax[id];
+    const value = Number.isFinite(sensor.rpm) && Number.isInteger(max) && max > 0
+      ? Math.min(100, Math.max(0, Math.round(1000 * sensor.rpm / max) / 10)) : null;
+    return {...sensor, label, unit:'%', value};
+  }
+  const projected = (state, config) => state.sensors.map(sensor => project(sensor, config.aliases, config.fanMax));
+
+  function micState() {
+    if (!live.voice) return 'off';
+    if (disconnected || (!demo && !live.connected) || live.mic === 'off') return 'disconnected';
+    return live.mic;
+  }
+
   function draw() {
-    const status = {at:live.at, online:live.online && !disconnected, mic:live.mic, theme};
-    editor.update(current(), live.sensors, status);
+    const mic = micState();
+    const status = {at:live.at, online:live.online && !disconnected, mic, theme, level:live.level || 0};
+    const draftMic = !draft.voice ? 'off' : live.voice ? mic : 'disconnected';
+    editor.update(current(), projected(live, draft), {...status, mic:draftMic});
     if (phone) {
       savedIndex = Math.min(savedIndex, live.presets.length - 1);
       const preset = live.presets[savedIndex];
-      phone.update(preset, live.sensors, {...status, mic:muted ? 'muted' : live.mic});
-      $('savedName').textContent = preset.name + ' · ' + (savedIndex + 1) + ' / ' + live.presets.length;
+      phone.update(preset, projected(live, live), {...status, mic:muted && mic !== 'off' ? 'muted' : mic});
+      $('savedName').textContent = '预设 ' + (savedIndex + 1) + ' / ' + live.presets.length;
       $('prev').disabled = $('next').disabled = live.presets.length === 1;
     }
   }
@@ -181,7 +209,8 @@
   function render() {
     const tabs = draft.presets.map((item, index) => {
       const button = document.createElement('button');
-      button.textContent = button.title = item.name;
+      button.textContent = String(index + 1);
+      button.setAttribute('aria-label', '预设 ' + (index + 1));
       button.setAttribute('aria-pressed', String(active === index));
       button.onclick = () => {
         active = index;
@@ -191,7 +220,11 @@
       return button;
     });
     $('pages').replaceChildren(...tabs);
-    $('create').disabled = tabs.length >= 12;
+    $('create').disabled = tabs.length >= 10;
+    $('create').title = tabs.length > 10 ? '保留旧版预设，少于 10 套后可以新增'
+      : tabs.length === 10 ? '已达到 10 套上限' : '复制当前预设';
+    $('saveHint').textContent = tabs.length > 10 ? '已保留旧版全部预设。少于 10 套后可新增。'
+      : demo ? '离线演示仅在当前页面保留修改。' : '保存后同步手机，草稿只在这里预览。';
     $('remove').disabled = tabs.length === 1;
     $('pageCount').textContent = (active + 1) + ' / ' + tabs.length;
     renderSlot();
@@ -219,16 +252,18 @@
     const options = [new Option('不显示', '')];
     const seen = new Set();
     const repeated = new Set();
-    for (const {label} of live.sensors) {
+    const sensors = projected(live, draft);
+    for (const {label} of sensors) {
       if (seen.has(label)) repeated.add(label);
       seen.add(label);
     }
-    for (const sensor of live.sensors) {
+    for (const sensor of sensors) {
       if (sensor.id === exclude) continue;
       const suffix = sensor.unit ? ' · ' + sensor.unit : '';
       const name = sensor.label || sensor.id;
       const detail = repeated.has(name) ? ' · ' + sensor.id : '';
-      const option = new Option(name + suffix + detail, sensor.id);
+      const prompt = sensor.needsMax && !sensor.nativePercent && !draft.fanMax[sensor.id] ? ' · 待标定' : '';
+      const option = new Option(name + suffix + detail + prompt, sensor.id);
       option.title = sensor.id;
       options.push(option);
     }
@@ -239,14 +274,25 @@
     select.value = selected || '';
   }
 
+  function reading(sensor) {
+    if (!sensor || !Number.isFinite(sensor.value) || disconnected || !live.online) return '—';
+    return sensor.value.toLocaleString('zh-CN', {maximumFractionDigits:2}) + (sensor.unit ? ' ' + sensor.unit : '');
+  }
+
   function readings() {
     const lines = current().slots[slot];
     const selected = lines.map(id => live.sensors.find(sensor => sensor.id === id));
-    ['firstValue','secondValue'].forEach((id, i) => {
+    ['first','second'].forEach((key, i) => {
       const sensor = selected[i];
-      const value = sensor && Number.isFinite(sensor.value) && !disconnected && live.online
-        ? sensor.value.toLocaleString('zh-CN', {maximumFractionDigits:2}) + (sensor.unit ? ' ' + sensor.unit : '') : '—';
-      $(id).textContent = lines[i] ? value : '';
+      const configure = $(key + 'Edit');
+      const calibration = sensor && sensor.needsMax && !sensor.nativePercent;
+      const pending = calibration && !draft.fanMax[sensor.id];
+      configure.disabled = !lines[i];
+      configure.title = calibration ? '设置显示名称与额定最高转速' : '设置显示名称';
+      configure.setAttribute('aria-label', configure.title + (lines[i] ? ' · ' + lines[i] : ''));
+      configure.classList.toggle('pending', !!pending);
+      $(key + 'Value').textContent = pending ? '待标定' : lines[i]
+        ? reading(sensor && project(sensor, draft.aliases, draft.fanMax)) : '';
     });
     let hint = '每格可选一项读数，预设之间独立保存。';
     if (slot >= 4) {
@@ -255,6 +301,9 @@
         : selected[0] && selected[1] && selected[0].unit === selected[1].unit
           ? '两条曲线使用相同刻度，可直接比较高低。'
           : '两条曲线按各自单位缩放。交点仅表示图上位置相同。';
+    }
+    if (selected.some(sensor => sensor && sensor.needsMax && !sensor.nativePercent && !draft.fanMax[sensor.id])) {
+      hint = '点亮色铅笔，填写风扇额定最高转速后显示百分比。';
     }
     $('scale').textContent = hint;
   }
@@ -291,38 +340,86 @@
     toast('已恢复上次保存的设置');
   };
 
-  function nameDialog(creating) {
-    if (creating && draft.presets.length >= 12) return;
-    $('name').value = creating ? '' : current().name;
-    $('nameHint').textContent = creating ? '将当前预设复制为新预设，可再单独修改。' : '所有预设使用不同的名称，最多 20 个字符。';
-    $('nameOk').textContent = creating ? '新建' : '重命名';
-    $('nameForm').onsubmit = event => {
-      event.preventDefault();
-      const value = $('name').value.trim();
-      if (!value || value.length > 20 || /[<>\u0000-\u001f\u007f-\u009f]/.test(value)) {
-        modalError('请输入 1 至 20 个字符，不能包含尖括号或控制字符。');
-        return;
-      }
-      if (draft.presets.some((p, i) => (creating || i !== active) && p.name.toUpperCase() === value.toUpperCase())) {
-        modalError('名称已存在，请换一个名称。');
-        return;
-      }
-      if (creating) {
-        const item = {name:value, slots:clone(current().slots)};
-        originalSlots.set(item, clone(item.slots));
-        active = draft.presets.push(item) - 1;
-      } else current().name = value;
-      sheet.close();
-      render();
-    };
-    openBox('nameForm', creating ? '新建预设' : '重命名预设');
-    $('name').select();
+  function editSensor(index) {
+    editingSensor = current().slots[slot][index];
+    if (!editingSensor) return;
+    const sensor = live.sensors.find(s => s.id === editingSensor);
+    const label = sensor?.label || editingSensor;
+    $('originalName').textContent = label + ' · ' + editingSensor;
+    $('alias').value = draft.aliases[editingSensor] || '';
+    $('alias').placeholder = label;
+    $('fanBox').hidden = !sensor?.needsMax && !draft.fanMax[editingSensor];
+    $('fanMax').value = draft.fanMax[editingSensor] || '';
+    $('fanHelp').textContent = sensor?.nativePercent
+      ? '当前优先读取硬件百分比。硬件未提供百分比时才会用此值换算。'
+      : '按风扇型号查找最高转速。填写 1 至 100000 的整数，留空取消标定。';
+    openBox('sensorForm', $('fanBox').hidden ? '监控项目名称' : '风扇名称与标定');
+    sample();
+    ($('fanBox').hidden || $('fanMax').value ? $('alias') : $('fanMax')).select();
   }
-  $('create').onclick = () => nameDialog(true);
-  $('rename').onclick = () => nameDialog(false);
+
+  function sample() {
+    const id = editingSensor;
+    const sensor = live.sensors.find(s => s.id === id);
+    const alias = $('alias').value.trim();
+    const max = $('fanMax').value.trim();
+    $('sampleLabel').textContent = alias || sensor?.label || id;
+    const limit = /^\d+$/.test(max) && Number(max) <= 100000 ? Number(max) : 0;
+    $('sampleValue').textContent = reading(sensor && project(sensor, {}, {[id]:limit}));
+  }
+
+  $('firstEdit').onclick = () => editSensor(0);
+  $('secondEdit').onclick = () => editSensor(1);
+  $('alias').oninput = $('fanMax').oninput = () => { modalError(''); sample(); };
+  $('sensorForm').onsubmit = event => {
+    event.preventDefault();
+    const id = editingSensor;
+    const alias = $('alias').value.trim();
+    const max = $('fanMax').value.trim();
+    if (!/^[A-Z0-9_.:-]{1,64}$/.test(id)) {
+      modalError('监控项目编号无效，请重新选择。');
+      return;
+    }
+    if (alias.length > 20 || /[<>\p{Cc}\p{Cf}]/u.test($('alias').value)) {
+      modalError('名称最多 20 个字符，不能包含尖括号或控制字符。');
+      $('alias').focus();
+      return;
+    }
+    if (max && (!/^\d+$/.test(max) || Number(max) < 1 || Number(max) > 100000)) {
+      modalError('最高转速须为 1 至 100000 的整数。');
+      $('fanMax').focus();
+      return;
+    }
+    if ((alias && !Object.hasOwn(draft.aliases, id) && Object.keys(draft.aliases).length >= 512) ||
+        (max && !Object.hasOwn(draft.fanMax, id) && Object.keys(draft.fanMax).length >= 512)) {
+      modalError('名称或风扇标定已达 512 项，请先清除不用的设置。');
+      return;
+    }
+    if (alias) draft.aliases[id] = alias;
+    else delete draft.aliases[id];
+    if (max) draft.fanMax[id] = Number(max);
+    else delete draft.fanMax[id];
+    sheet.close();
+    renderSlot();
+    reflectChanges();
+    draw();
+  };
+
+  $('create').onclick = () => {
+    if (draft.presets.length >= 10) return;
+    // Preserve pre-upgrade names as stable keys. Only the order is shown on screen.
+    const used = new Set(draft.presets.map(item => item.name));
+    let number = 1;
+    while (used.has(String(number))) number++;
+    const item = {name:String(number), slots:clone(current().slots)};
+    originalSlots.set(item, clone(item.slots));
+    active = draft.presets.push(item) - 1;
+    render();
+    $('pages').children[active].focus();
+  };
   $('remove').onclick = () => {
     if (draft.presets.length < 2) return;
-    confirmAction('要从草稿中删除「' + current().name + '」吗？保存前可以点「取消」恢复所有修改。', '删除预设', () => {
+    confirmAction('要从草稿中删除预设 ' + (active + 1) + ' 吗？保存前可以点「取消」恢复所有修改。', '删除预设', () => {
       originalSlots.delete(current());
       draft.presets.splice(active, 1);
       active = Math.min(active, draft.presets.length - 1);
@@ -344,22 +441,28 @@
 
   function statusLine() {
     $('sourceDot').className = 'dot' + (demo ? ' sim' : live.online && !disconnected ? ' on' : '');
-    $('sourceLabel').textContent = demo ? '模拟读数 · 查看 AIDA64 设置'
-      : disconnected ? '电脑端连接已断开' : live.online ? 'AIDA64 已连接' : '等待 AIDA64 · 查看开启方法';
+    $('sourceLabel').textContent = demo ? 'AIDA64 模拟数据'
+      : disconnected ? '数据源已断开' : live.online ? 'AIDA64 已连接' : '等待 AIDA64';
     $('pairLabel').textContent = live.paired ? '管理手机' : '配对手机';
-    $('sync').textContent = demo ? '离线演示 · 仅保留本次修改'
-      : disconnected ? '正在重新连接电脑端…'
-      : live.connected ? connectedPhone() : live.paired ? '手机离线，重连后自动同步' : '尚未配对手机';
-    $('openPair').disabled = disconnected;
-    $('openVoice').disabled = disconnected;
+    const mic = micState();
+    $('micStatus').textContent = {off:'麦克风已关', ready:'麦克风待命', muted:'麦克风静音',
+      disconnected:'麦克风未连接', live:'正在传音'}[mic] || '麦克风未连接';
+    $('openVoice').dataset.mic = mic;
+    $('phoneDot').className = 'dot' + (!disconnected && live.connected ? ' on' : '');
+    $('sync').textContent = disconnected ? '正在重连电脑…'
+      : live.connected ? connectedPhone() : live.paired ? '手机离线' : '尚未配对手机';
+    $('openPair').disabled = disconnected || saving;
+    $('openVoice').disabled = disconnected || saving;
   }
 
   function catalogSignature(state) {
-    return JSON.stringify(state.sensors.map(sensor => [sensor.id, sensor.label, sensor.unit]));
+    return JSON.stringify(state.sensors.map(sensor => [sensor.id, sensor.label, sensor.unit, sensor.needsMax, sensor.nativePercent]));
   }
 
   function accept(state, force = false) {
-    const replace = force || !live || (!changed() && !(sheet.open && (!$('nameForm').hidden || !$('voiceBox').hidden)) &&
+    state.aliases ??= {};
+    state.fanMax ??= {};
+    const replace = force || !live || (!changed() && !(sheet.open && (!$('sensorForm').hidden || !$('voiceBox').hidden)) &&
       (state.revision !== draft.revision || (state.revision === 0 && JSON.stringify(state.presets) !== JSON.stringify(draft.presets))));
     live = state;
     disconnected = false;
@@ -380,6 +483,7 @@
     }
     sourceSignature = catalogSignature(live);
     statusLine();
+    if (sheet.open && !$('sensorForm').hidden) sample();
     if (sheet.open && !$('pairBox').hidden) refreshPair();
     if (sheet.open && !$('voiceBox').hidden) updateVoiceDevices();
   }
@@ -452,9 +556,23 @@
     });
   }
 
+  $('openGuide').onclick = () => openBox('guideBox', '使用手册');
+  $('openSupport').onclick = () => {
+    const address = document.querySelector('meta[name="shellpanel-support"]').content.trim();
+    // Only a maintainer-configured HTTPS page can be opened, and only after a second click.
+    if (/^https:\/\//i.test(address) && URL.canParse?.(address)) {
+      const url = new URL(address);
+      if (url.protocol === 'https:' && !url.username && !url.password) {
+        $('supportLink').href = url.href;
+        $('supportLink').hidden = false;
+        $('supportHint').textContent = '点击下方链接后，在新页面核对收款方和金额。';
+      }
+    }
+    openBox('supportBox', '捐赠与支持');
+  };
   $('openSource').onclick = () => {
     $('sourceHint').textContent = demo ? '这里用模拟读数演示。实际使用时，请在 Windows 上运行 ShellPanel。'
-      : live.online ? '共享已开启，正在自动读取 AIDA64。' : '请确认 AIDA64 正在运行，并检查共享设置。';
+      : live && live.online ? '共享已开启，正在自动读取 AIDA64。' : '请确认 AIDA64 正在运行，并检查共享设置。';
     openBox('sourceBox', 'AIDA64 硬件监控');
   };
 
@@ -654,6 +772,9 @@
   sheet.addEventListener('close', () => { if (!sheet.open) stopCapture(); });
 
   function updateVoiceDevices() {
+    const mode = {raw:'同键监听', poll:'兼容轮询'}[live.inputMode] || '未待命';
+    $('inputMode').textContent = '当前按键状态 · ' + (disconnected ? '未待命' : mode);
+
     const devices = $('device');
     const enabled = $('enabled').checked;
     const chosen = devices.value;
@@ -817,14 +938,14 @@
   $('prev').onclick = () => flip(-1);
   $('next').onclick = () => flip(1);
   $('viewSaved').onclick = () => {
-    // A renamed, newly copied or deleted preset must never substitute unsaved contents here.
+    // Keep the saved view on a stable preset when the draft is copied or reordered.
     const match = live.presets.findIndex(preset => preset.name === current().name);
     savedIndex = match >= 0 ? match : Math.min(active, live.presets.length - 1);
     muted = false;
     phone = ShellPanel.create($('savedPanel'), {
-      onTheme() { theme = 1 - theme; draw(); },
+      onTheme() { theme = (theme + 1) % 5; draw(); },
       onMute() {
-        if (live.mic === 'off') return;
+        if (!live.voice || micState() === 'disconnected') return;
         muted = !muted;
         draw();
       }
@@ -881,18 +1002,19 @@
   function seed(panel, preset) {
     for (let i = 108; i > 0; i--) {
       const frame = mock.state(live.at - i * 1000);
-      panel.update(preset, frame.sensors, frame);
+      panel.update(preset, projected(frame, frame), frame);
     }
   }
   function start() {
-    $('mode').textContent = demo ? '离线演示' : '电脑端';
+    $('mode').hidden = !demo;
+    $('mode').textContent = demo ? '离线演示' : '';
     if (!window.ShellPanel) {
       $('loading').textContent = '未找到面板组件。请确认 panel.js 与编辑器位于同一目录。';
       return;
     }
     editor = ShellPanel.create($('panel'), {
       onSlot:selectSlot,
-      onTheme() { theme = 1 - theme; draw(); },
+      onTheme() { theme = (theme + 1) % 5; draw(); },
       onMute() { $('openVoice').click(); }
     });
     buildPicker();

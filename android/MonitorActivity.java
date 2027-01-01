@@ -11,6 +11,12 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.BatteryManager;
+import android.provider.Settings;
+import android.net.Uri;
+import android.app.NotificationManager;
+import android.widget.ImageView;
+import android.widget.CheckBox;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.MotionEvent;
@@ -45,7 +51,13 @@ import org.json.JSONObject;
 public final class MonitorActivity extends Activity implements Session.Listener, PairScanner.Callback {
     private static final String PAGE = LocalAssets.PAGE;
     private static final int CAMERA = 1, MIC = 2;
-    private static final int INK = 0xff0b0e13, TEXT = 0xfff5f7fc, SUB = 0xffa5afbf, BLUE = 0xff5595ff;
+    private static final int INK = 0xff080a0d, TEXT = 0xfff5f7fc, SUB = 0xffa5afbf;
+    private static final int[] ACCENTS = {0xff69e3ff,0xff86efad,0xffeeeeee,0xffffb64a,0xffff78cd};
+    private int accent;
+    private Typeface han, mono;
+    private boolean powered;
+    private long checkedPowerAt;
+    private AlertDialog modal;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private enum Page { WELCOME, SCAN, PAIR, DISPLAY, SETTINGS }
@@ -80,6 +92,9 @@ public final class MonitorActivity extends Activity implements Session.Listener,
         } catch (Exception invalid) {
             store.edit().clear().apply();
         }
+        han = Typeface.createFromAsset(getAssets(), "panel-ui.ttf");
+        mono = Typeface.createFromAsset(getAssets(), "mono.ttf");
+        accent = ACCENTS[Math.max(0, Math.min(ACCENTS.length - 1, store.getInt("theme", 0)))];
         dedicated = store.getBoolean("dedicated", false);
         lockPreview = dedicated && store.getBoolean("lockPreview", false);
         page = saved == null ? Page.WELCOME : Page.DISPLAY;
@@ -97,14 +112,24 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     private boolean dedicated, lockPreview, left, watching, retaining, wakeSent, checkingSleep;
     private boolean connected, lockedWindow, serviceFailed, lastKeep;
     private long retainUntil;
-    private int lastMode = -1, lastSeconds = -1;
+    private int lastMode = -1;
     private boolean receiverRegistered;
     private static final int NOTICES = 3;
     private final BroadcastReceiver screenEvents = new BroadcastReceiver() {
         @Override public void onReceive(Context ctx, Intent intent) {
             if (destroying) return;
             String action = intent.getAction();
-            if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+            if (Intent.ACTION_POWER_CONNECTED.equals(action) || Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
+                powered = Intent.ACTION_POWER_CONNECTED.equals(action);
+                updatePower();
+                if (powered) tryNow();
+            } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                // Screen-on can precede authentication. Do not require a second wake event.
+                if (watching) {
+                    updatePower();
+                    tryNow();
+                }
+            } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                 if (current != null) current.mute();
                 if (canStandBy() && !interactive()) {
                     checkingSleep = false;
@@ -144,9 +169,28 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     private void observeScreen() {
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_USER_PRESENT);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_POWER_CONNECTED);
+        filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
+        powered = externalPower();
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenEvents, filter, RECEIVER_NOT_EXPORTED);
         else registerReceiver(screenEvents, filter);
         receiverRegistered = true;
+    }
+
+    private boolean externalPower() {
+        Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        return battery != null && battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+    }
+
+    private void tryNow() {
+        if (!onDisplay() || !eligible()) return;
+        if (current != null && current.stalled()) disconnect();
+        if (current == null) {
+            main.removeCallbacks(retry);
+            retries = 0;
+            retry.run();
+        }
     }
 
     private long now() { return SystemClock.elapsedRealtime(); }
@@ -156,7 +200,7 @@ public final class MonitorActivity extends Activity implements Session.Listener,
 
     private boolean canStandBy() {
         return !destroying && !isFinishing() && PowerService.running(this) &&
-                power.mayWatch(dedicated, onDisplay(), paused, left, now());
+                power.mayWatch(dedicated, onDisplay(), paused, left);
     }
 
     private boolean eligible() {
@@ -175,7 +219,7 @@ public final class MonitorActivity extends Activity implements Session.Listener,
 
     void serviceReady() {
         if (destroying || !onDisplay() || !dedicated || left) PowerService.end(this);
-        else PowerService.online(this, connected);
+        else { PowerService.online(this, connected); updatePower(); }
     }
 
     void serviceUnavailable() {
@@ -214,24 +258,35 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     private void updatePower() {
         if (destroying) return;
         boolean secure = locked();
-        if (lockedWindow && !secure && foreground && interactive()) clearWake();
-        boolean visible = foreground && interactive() && !watching;
-        boolean keep = visible && power.keepOn(dedicated, onDisplay(), now());
+        // Prepare the window while the paired display is still visible, before
+        // keyguard takes focus. Never put pairing or settings over the lock screen.
+        boolean allow = PowerPolicy.preview(dedicated, lockPreview, onDisplay(), left)
+                && !isFinishing() && (foreground || watching || checkingSleep);
+        if (allow != lockedWindow) {
+            lockedWindow = allow;
+            setShowWhenLocked(allow);
+        }
+        boolean visible = foreground && interactive() && !watching && (!secure || allow);
+        boolean keep = visible && power.keepOn(dedicated, onDisplay());
         if (keep != lastKeep) {
             lastKeep = keep;
             if (keep) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
-        int view = PowerPolicy.report(dedicated, visible, secure);
+        boolean present = dedicated && onDisplay() && !left && !isFinishing();
+        // Recheck the sticky battery state even if an OEM skipped its unplug event.
+        if (present && (watching || !connected) && now() - checkedPowerAt > 15000) {
+            checkedPowerAt = now();
+            powered = externalPower();
+        }
+        PowerService.maintain(this, PowerPolicy.needCpu(powered, present,
+                watching || checkingSleep, !connected), !visible);
+        int view = PowerPolicy.report(dedicated, visible && onDisplay(), secure);
         if (current != null) current.setDisplay(view);
-        if (visible && loaded && onDisplay()) {
-            int seconds = power.seconds(now());
-            if (lastMode != view || lastSeconds != seconds) {
-                lastMode = view;
-                lastSeconds = seconds;
-                String mode = secure ? "locked" : dedicated ? "dedicated" : "normal";
-                monitor.evaluateJavascript("if(window.powerState)window.powerState('" + mode + "'," + seconds + ")", null);
-            }
+        if (visible && loaded && onDisplay() && lastMode != view) {
+            lastMode = view;
+            String mode = secure ? "locked" : dedicated ? "dedicated" : "normal";
+            monitor.evaluateJavascript("if(window.powerState)window.powerState('" + mode + "',0)", null);
         }
     }
 
@@ -248,7 +303,8 @@ public final class MonitorActivity extends Activity implements Session.Listener,
         checkingSleep = watching = retaining = wakeSent = false;
         main.removeCallbacks(confirmSleep);
         setTurnScreenOn(false);
-        if (lockedWindow && (!locked() || !onDisplay())) clearWake();
+        powered = externalPower();
+        if (lockedWindow && !onDisplay()) clearWake();
         immersive();
         if (monitor != null) monitor.onResume();
         if (page == Page.PAIR) page = saved == null ? Page.WELCOME : Page.DISPLAY;
@@ -292,6 +348,7 @@ public final class MonitorActivity extends Activity implements Session.Listener,
 
     @Override protected void onDestroy() {
         destroying = true;
+        if (modal != null) modal.dismiss();
         endBackground();
         disconnect();
         if (receiverRegistered) unregisterReceiver(screenEvents);
@@ -312,8 +369,8 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        if (lockedWindow && locked()) {
-            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+        if (locked()) {
+            if (lockedWindow && onDisplay() && event.getActionMasked() == MotionEvent.ACTION_UP) {
                 getSystemService(KeyguardManager.class).requestDismissKeyguard(this, null);
             }
             return true;
@@ -400,19 +457,18 @@ public final class MonitorActivity extends Activity implements Session.Listener,
 
     @Override public void frame(Session session, String json) {
         main.post(() -> {
-            if (session != current || destroying) return;
+            if (session != current || destroying || session.stalled()) return;
             if (!connected) {
+                retries = 0;
                 connected = true;
                 power.connected();
                 PowerService.online(this, true);
                 if (PowerPolicy.mayWake(watching && !wakeSent && dedicated && onDisplay(),
                         interactive(), true, left) && PowerService.running(this)) {
                     wakeSent = true;
-                    // Only show readings over the keyguard when explicitly opted in.
-                    if (lockPreview && !lockedWindow) {
-                        lockedWindow = true;
-                        setShowWhenLocked(true);
-                    }
+                    // Request a wake only on a newly authenticated recovery. A
+                    // manual wake is already covered by the independent window policy.
+                    updatePower();
                     setTurnScreenOn(true);
                     PowerService.pulse(this);
                 }
@@ -432,7 +488,7 @@ public final class MonitorActivity extends Activity implements Session.Listener,
             if (session != current || destroying) return;
             synchronized (ownership) { current = null; }
             connected = false;
-            power.disconnected(now());
+            power.reset();
             PowerService.online(this, false);
             problem = message;
             offline();
@@ -444,7 +500,7 @@ public final class MonitorActivity extends Activity implements Session.Listener,
                 render();
             } else if (page == Page.DISPLAY && reconnect) {
                 waiting = true;
-                long delay = Math.min(watching ? 15000 : 8000, 800L << Math.min(5, retries++));
+                long delay = PowerPolicy.retryDelay(retries++, watching, dedicated && powered);
                 main.postDelayed(retry, delay);
             } else if (page == Page.DISPLAY) {
                 paused = true;
@@ -453,6 +509,14 @@ public final class MonitorActivity extends Activity implements Session.Listener,
                 render();
             } else if (page == Page.SETTINGS) {
                 render();
+            }
+        });
+    }
+
+    @Override public void level(Session session, double peak) {
+        main.post(() -> {
+            if (current == session && canControl() && interactive() && session.hasAudio()) {
+                monitor.evaluateJavascript("if(window.micLevel)window.micLevel(" + peak + ")", null);
             }
         });
     }
@@ -471,6 +535,15 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     }
 
     private final class Bridge {
+        @JavascriptInterface public void theme(int index) {
+            main.post(() -> {
+                if (destroying || index < 0 || index >= ACCENTS.length || locked() || !onDisplay()
+                        || !foreground || monitor == null || !PAGE.equals(monitor.getUrl())) return;
+                accent = ACCENTS[index];
+                store.edit().putInt("theme", index).apply();
+            });
+        }
+
         @JavascriptInterface public void settings() {
             main.post(() -> {
                 if (!canControl()) return;
@@ -554,6 +627,7 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     private void render() {
         releaseScanner();
         if (!foreground || destroying) return;
+        if (page != Page.SETTINGS && modal != null && modal.isShowing()) modal.dismiss();
         ensureService();
         lastMode = -1;
         updatePower();
@@ -565,117 +639,195 @@ public final class MonitorActivity extends Activity implements Session.Listener,
             return;
         }
         LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.HORIZONTAL);
         body.setGravity(Gravity.CENTER);
-        body.setPadding(dp(30), dp(12), dp(30), dp(12));
+        body.setPadding(dp(26), dp(10), dp(26), dp(10));
         root.addView(body, MATCH, MATCH);
         boolean scan = page == Page.SCAN;
         if (scan) {
+            int side = Math.max(dp(120), Math.min(getResources().getDisplayMetrics().heightPixels - dp(52),
+                    getResources().getDisplayMetrics().widthPixels / 2 - dp(50)));
             FrameLayout box = new FrameLayout(this);
-            int side = Math.min(getResources().getDisplayMetrics().heightPixels - dp(52),
-                    getResources().getDisplayMetrics().widthPixels / 2 - dp(50));
-            box.setBackgroundColor(0xff151d28);
-            box.setClipChildren(true);
+            box.setBackground(surface(0xff0e1116, accent, 14));
+            box.setPadding(dp(5), dp(5), dp(5), dp(5));
             scanner = new PairScanner(this, this);
             box.addView(scanner, new FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER));
             body.addView(box, new LinearLayout.LayoutParams(side, side));
+        } else {
+            LinearLayout intro = pane(body, 0.86f);
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(getResources().getIdentifier("mark", "drawable", getPackageName()));
+            intro.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            TextView brand = label(intro, "ShellPanel", 23, TEXT, true, 13);
+            brand.setTypeface(mono);
+            label(intro, page == Page.SETTINGS ? "连接与显示" : "手机监控面板", 16, accent, true, 4);
+            String caption = saved == null ? "电脑和手机需在同一个局域网。" :
+                    paused ? "连接已暂停" : connected ? "已连接配对电脑" : "等待电脑连接";
+            label(intro, caption, 14, SUB, false, 14);
+            if (!problem.isEmpty() && !paused) label(intro, problem, 13, 0xffffbd74, false, 8);
+            if (page == Page.SETTINGS)
+                button(intro, paused ? "重新连接" : "返回监控", true, this::returnHome);
         }
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        body.addView(scroll, new LinearLayout.LayoutParams(0, MATCH, 1));
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setGravity(Gravity.CENTER_VERTICAL);
-        column.setPadding(scan ? dp(28) : 0, dp(8), 0, dp(8));
-        FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(dp(460), WRAP, Gravity.CENTER_HORIZONTAL);
-        if (scan || getResources().getDisplayMetrics().widthPixels < dp(540)) layout.width = MATCH;
-        scroll.addView(column, layout);
-        label(column, "ShellPanel", 17, BLUE, true, 0);
+        LinearLayout column = pane(body, 1.14f);
         switch (page) {
             case SCAN:
-                label(column, "扫描电脑配对码", 25, TEXT, true, 12);
-                hint = label(column, "把完整二维码对准左侧取景框。扫码后相机会自动关闭。", 14, SUB, false, 10);
+                label(column, "扫描电脑配对码", 22, TEXT, true, 0);
+                hint = label(column, "把完整二维码对准左侧取景框。扫码完成后相机会自动关闭。", 14, SUB, false, 10);
                 button(column, "取消扫码", false, this::returnHome);
                 break;
             case PAIR:
-                label(column, "正在验证电脑", 25, TEXT, true, 12);
+                label(column, "正在验证电脑", 22, TEXT, true, 12);
                 label(column, "请保持两台设备连接同一局域网。", 14, SUB, false, 10);
                 button(column, "取消配对", false, this::returnHome);
                 break;
             case SETTINGS:
-                label(column, "连接与显示", 25, TEXT, true, 8);
-                label(column, saved == null ? "没有配对的电脑" :
-                        "电脑  " + saved.address.getHostAddress() + "    ·    本地连接", 15, SUB, false, 6);
-                if (!problem.isEmpty()) label(column, problem, 14, 0xffffbe73, false, 6);
-                button(column, paused ? "重新连接" : "返回监控", true, this::returnHome);
+                label(column, "显示与电源", 14, accent, true, 0);
                 button(column, dedicated ? "显示模式    ·    专用副屏" : "显示模式    ·    普通模式",
                         false, this::chooseMode);
-                label(column, dedicated ? "连接时常亮。断线 30 秒后允许系统息屏，电脑恢复后尝试亮屏。"
-                        : "前台常亮。切到后台会停麦，并尝试保留连接 60 秒。", 13, SUB, false, 6);
+                label(column, dedicated ? "电脑连接时常亮。失联后立即跟随系统息屏时间，恢复时尝试亮屏。"
+                        : "前台常亮。切到后台立即停麦，尝试保留连接 60 秒。", 13, SUB, false, 6);
                 if (dedicated) {
                     button(column, lockPreview ? "锁屏只读预览    ·    已开启" : "锁屏只读预览    ·    已关闭",
                             false, this::togglePreview);
-                    if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
-                        button(column, "允许连接通知", false, () ->
-                                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTICES));
-                    }
+                    button(column, noticesEnabled() ? "权限与后台运行" : "权限与后台运行    ·    通知未开启",
+                            false, this::permissionHelp);
                 }
+                label(column, "配对电脑", 14, accent, true, 18);
+                if (saved != null) label(column, saved.address.getHostAddress(), 14, SUB, false, 4).setTypeface(mono);
                 if (!paused) button(column, "暂停连接", false, this::pauseConnection);
                 if (saved != null) button(column, "解除配对", false, this::confirmForget);
                 break;
             default:
-                label(column, "连接你的电脑", 27, TEXT, true, 10);
-                label(column, "手机与电脑接入同一局域网。在电脑端打开「配对手机」，然后扫描屏幕上的二维码。", 15, SUB, false, 10);
-                if (!problem.isEmpty()) label(column, problem, 14, 0xffffbe73, false, 8);
+                label(column, "连接你的电脑", 22, TEXT, true, 0);
+                label(column, "打开电脑端 ShellPanel，点「配对手机」生成二维码，再用手机扫描。", 15, SUB, false, 12);
                 button(column, "扫码配对", true, this::startScan);
-                label(column, "相机仅用于识别配对码。使用监控无需录音权限。", 12, SUB, false, 12);
+                label(column, "仅扫码时使用相机。监控不需要录音权限。", 12, SUB, false, 12);
         }
+    }
+
+    private LinearLayout pane(LinearLayout parent, float weight) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, MATCH, weight);
+        lp.setMargins(dp(6), 0, dp(6), 0);
+        parent.addView(scroll, lp);
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER_VERTICAL);
+        column.setPadding(dp(18), dp(16), dp(18), dp(16));
+        column.setBackground(surface(0xff111419, 0xff282e39, 16));
+        scroll.addView(column, new FrameLayout.LayoutParams(MATCH, WRAP));
+        return column;
+    }
+
+    private GradientDrawable surface(int fill, int outline, int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(fill);
+        shape.setCornerRadius(dp(radius));
+        shape.setStroke(dp(1), outline);
+        return shape;
+    }
+
+    private LinearLayout sheet(String title, String message) {
+        if (modal != null) modal.dismiss();
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(dp(20), dp(18), dp(20), dp(16));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackground(surface(0xff111419, 0xff39404c, 16));
+        scroll.addView(column);
+        label(column, title, 20, accent, true, 0);
+        if (!message.isEmpty()) label(column, message, 14, TEXT, false, 8);
+        modal = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setView(scroll).create();
+        modal.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        modal.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        return column;
+    }
+
+    private void openSheet(LinearLayout column) {
+        button(column, "取消", false, () -> {});
+        modal.show();
+        modal.getWindow().setLayout(Math.min(dp(488), getResources().getDisplayMetrics().widthPixels - dp(40)), WRAP);
     }
 
     private void chooseMode() {
-        new AlertDialog.Builder(this).setTitle("显示模式")
-                .setSingleChoiceItems(new String[]{"普通模式", "专用副屏"}, dedicated ? 1 : 0,
-                        (dialog, which) -> {
-                            dialog.dismiss();
-                            if (dedicated == (which == 1)) return;
-                            if (which == 0) applyMode(false);
-                            else new AlertDialog.Builder(this).setTitle("开启专用副屏？")
-                                    .setMessage("进入面板后会显示连接通知。等待页自然息屏时，仍会尝试连接已配对电脑，可能增加耗电。连接恢复会尝试亮屏，不会自动开麦。部分系统需点通知或手动亮屏。\n\n切到其他应用或暂停连接可停止监听。")
-                                    .setNegativeButton("取消", null)
-                                    .setPositiveButton("开启", (box, choice) -> applyMode(true)).show();
-                        }).setNegativeButton("取消", null).show();
+        LinearLayout box = sheet("显示模式", "选择专用副屏可查看权限说明，切换模式会保留配对。");
+        button(box, "普通模式", !dedicated, () -> applyMode(false, false));
+        button(box, "专用副屏", dedicated, this::dedicatedSetup);
+        openSheet(box);
     }
 
-    private void applyMode(boolean enable) {
+    private void dedicatedSetup() {
+        LinearLayout box = sheet("专用副屏授权", "离线后按系统时间息屏。插电等待时会保持联网重试，可能增加耗电。切到其他应用或暂停连接可停止监听。");
+        CheckBox preview = new CheckBox(this);
+        preview.setText("允许锁屏只读预览");
+        preview.setTextColor(TEXT);
+        preview.setTypeface(han);
+        preview.setTextSize(15);
+        preview.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));
+        preview.setChecked(lockPreview);
+        row(box, preview, 10);
+        label(box, "开启后旁人也能看到读数和标签。若系统询问「在锁屏上显示」，请按意愿选择允许。锁屏时无法设置或开麦，应用不会自动解锁。", 13, SUB, false, 3);
+        label(box, noticesEnabled() ? "连接通知已允许。可随时从通知暂停连接。"
+                : "下一步申请通知权限，用于显示连接状态和暂停按钮。拒绝后仍可在应用内暂停。", 13, SUB, false, 8);
+        button(box, dedicated ? "保存选择" : "开启专用副屏", true, () -> applyMode(true, preview.isChecked()));
+        button(box, "查看系统授权说明", false, this::permissionHelp);
+        openSheet(box);
+    }
+
+    private boolean noticesEnabled() {
+        return getSystemService(NotificationManager.class).areNotificationsEnabled()
+                && (Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS));
+    }
+
+    private void appDetails() {
+        if (!foreground || locked()) return;
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getPackageName(), null)));
+        } catch (RuntimeException ignored) {
+            show("请在系统设置中找到 ShellPanel Open 的应用信息");
+        }
+    }
+
+    private void permissionHelp() {
+        LinearLayout box = sheet("权限与后台运行",
+                "连接通知  ·  可从通知查看进度或暂停。\n\n锁屏显示  ·  先在应用内允许只读预览，返回面板。部分系统会另行询问，请选择允许。如已错过，可在应用信息里检查「其他权限」或「锁屏显示」。\n\n后台运行  ·  若仅在手动亮屏时连回，可检查本应用的后台耗电或电池限制。各手机选项不同，不需要取消锁屏密码。");
+        if (dedicated && !noticesEnabled() && Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS))
+            button(box, "申请连接通知", true, this::requestNotices);
+        button(box, "打开系统应用设置", false, this::appDetails);
+        openSheet(box);
+    }
+
+    private void requestNotices() {
+        if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTICES);
+        } else if (!noticesEnabled()) {
+            show("通知已在系统关闭，可从「权限与后台运行」查看");
+        }
+    }
+
+    private void applyMode(boolean enable, boolean preview) {
         if (!foreground || locked() || page != Page.SETTINGS) return;
         dedicated = enable;
-        lockPreview = false;
+        lockPreview = enable && preview;
         serviceFailed = false;
         clearWake();
-        store.edit().putBoolean("dedicated", enable).putBoolean("lockPreview", false).apply();
+        store.edit().putBoolean("dedicated", enable).putBoolean("lockPreview", lockPreview).apply();
         render();
-        if (enable && Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTICES);
-        }
+        if (enable && !noticesEnabled()) requestNotices();
     }
 
     private void togglePreview() {
         if (!dedicated || locked() || !foreground) return;
         if (lockPreview) {
             lockPreview = false;
-            store.edit().putBoolean("lockPreview", false).apply();
             clearWake();
+            store.edit().putBoolean("lockPreview", false).apply();
             render();
             return;
         }
-        new AlertDialog.Builder(this).setTitle("允许在锁屏上显示监控数据？")
-                .setMessage("电脑重新上线后，旁人也可能看到监控读数和预设名称。只显示面板，不会解锁手机，设置和麦克风仍需解锁。轻触面板可请求系统解锁。")
-                .setNegativeButton("取消", null).setPositiveButton("允许显示", (box, choice) -> {
-                    if (!foreground || !dedicated || locked() || page != Page.SETTINGS) return;
-                    lockPreview = true;
-                    store.edit().putBoolean("lockPreview", true).apply();
-                    render();
-                }).show();
+        dedicatedSetup();
     }
 
     private void returnHome() {
@@ -689,9 +841,8 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     }
 
     private void confirmForget() {
-        new AlertDialog.Builder(this).setTitle("解除这台电脑的配对？")
-                .setMessage("手机将清除连接信息。若电脑离线，还需在电脑端撤销配对。")
-                .setNegativeButton("取消", null).setPositiveButton("解除配对", (dialog, which) -> {
+        LinearLayout box = sheet("解除这台电脑的配对？", "手机将清除连接信息。若电脑离线，还需在电脑端撤销配对。");
+        button(box, "解除配对", true, () -> {
                     Session revoked;
                     synchronized (ownership) {
                         revoked = current;
@@ -705,7 +856,8 @@ public final class MonitorActivity extends Activity implements Session.Listener,
                     }));
                     else show("请在电脑端撤销原配对");
                     returnHome();
-                }).show();
+        });
+        openSheet(box);
     }
 
     private void startScan() {
@@ -751,7 +903,8 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     }
 
     @Override public void onBackPressed() {
-        if (locked() || page == Page.WELCOME || (page == Page.SETTINGS && paused)) finish();
+        if (locked()) return;
+        if (page == Page.WELCOME || (page == Page.SETTINGS && paused)) finish();
         else if (page == Page.DISPLAY) {
             if (current != null) current.mute();
             page = Page.SETTINGS;
@@ -765,7 +918,8 @@ public final class MonitorActivity extends Activity implements Session.Listener,
         view.setTextColor(color);
         view.setText(text);
         view.setLineSpacing(dp(2), 1);
-        if (bold) view.setTypeface(Typeface.DEFAULT_BOLD);
+        view.setTypeface(han);
+        view.getPaint().setFakeBoldText(bold);
         row(parent, view, top);
         return view;
     }
@@ -773,16 +927,23 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     private void button(LinearLayout parent, String text, boolean primary, Runnable action) {
         Button button = new Button(this);
         button.setText(text);
-        button.setTextColor(primary ? 0xff071624 : TEXT);
-        button.setTextSize(15);
-        button.setTypeface(Typeface.DEFAULT_BOLD);
-        button.setMinimumHeight(dp(48));
-        GradientDrawable shape = new GradientDrawable();
-        shape.setCornerRadius(dp(12));
-        shape.setColor(primary ? BLUE : 0xff222935);
-        button.setBackground(shape);
-        button.setOnClickListener(v -> action.run());
-        row(parent, button, primary ? 20 : 10);
+        button.setAllCaps(false);
+        button.setTextColor(primary ? 0xff080a0d : TEXT);
+        button.setTextSize(14);
+        button.setTypeface(han);
+        button.getPaint().setFakeBoldText(primary);
+        button.setMinHeight(dp(44));
+        button.setMinimumHeight(dp(44));
+        button.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable shape = surface(primary ? accent : 0xff1b2028, primary ? accent : 0xff323945, 10);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x30ffffff), shape, null));
+        button.setOnClickListener(v -> {
+            if (!foreground || locked() || destroying) return;
+            if (modal != null && modal.isShowing()) modal.dismiss();
+            action.run();
+        });
+        row(parent, button, primary ? 12 : 8);
     }
 
     private void row(LinearLayout column, View child, int top) {

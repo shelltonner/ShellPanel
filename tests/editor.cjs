@@ -20,7 +20,9 @@ const state = {
   addresses:['192.0.2.1'], devices:['Demo'],
   sensors:[
     {id:'TCPU', label:'CPU', unit:'°C', value:50},
-    {id:'TGPU1', label:'<img src=x>', unit:'°C', value:39}
+    {id:'TGPU1', label:'<img src=x>', unit:'°C', value:39},
+    {id:'FCPU', label:'CPU 风扇', unit:'%', value:null, needsMax:true, rpm:1200},
+    {id:'FGPU1', label:'GPU 风扇', unit:'%', value:31, needsMax:true, nativePercent:true, rpm:1900}
   ]
 };
 
@@ -75,7 +77,7 @@ async function serve(req, res) {
         stale = false;
         return respond({error:'edit conflict'}, 409);
       }
-      assert.deepEqual(Object.keys(body).sort(), ['device','hotkey','presets','revision','voice']);
+      assert.deepEqual(Object.keys(body).sort(), ['aliases','device','fanMax','hotkey','presets','revision','voice']);
       assert.equal(body.revision, state.revision);
       totals.save++;
       Object.assign(state, body);
@@ -164,7 +166,7 @@ async function openBrowser(profile) {
   async function load(url) {
     await send('Page.navigate', {url});
     await until(async () => (await ui(() => location.href)) === url && await ui($ => !!$('pages')?.children.length && document.readyState === 'complete' &&
-      $('mode').textContent === (location.protocol === 'file:' ? '离线演示' : '电脑端')), 'editor');
+      $('mode').textContent === (location.protocol === 'file:' ? '离线演示' : '')), 'editor');
   }
   async function close() {
     await send('Browser.close');
@@ -282,8 +284,15 @@ async function exercise({ui, load, send}) {
     await send('Emulation.setDeviceMetricsOverride', {width, height:800, deviceScaleFactor:1, mobile:false});
     assert.equal(await ui(() => document.documentElement.scrollWidth <= innerWidth), true, 'overflow at ' + width);
   }
+  // Chart hit boxes are laid out during painting. Wait for the initial paint after resizing.
+  await ui(() => { window.firstPaint = false; requestAnimationFrame(() => { window.firstPaint = true; }); });
+  await until(() => ui(() => window.firstPaint), 'chart layout');
   await ui($ => {
     if ($('pages').children.length !== 3) throw Error('missing offline presets');
+    if ($('sourceLabel').closest('header') === null || $('sync').closest('header') === null ||
+        $('micStatus').closest('header') === null || getComputedStyle($('panel').parentNode).borderTopWidth !== '2px') {
+      throw Error('status header or display border');
+    }
     for (let i = 0; i < 10; i++) {
       const cell = i < 4 ? $('readouts').children[i] : $('charts').children[i - 4];
       cell.click();
@@ -302,14 +311,13 @@ async function exercise({ui, load, send}) {
     $('resetSlot').click();
     if (!$('saveAll').disabled || !$('second').value) throw Error('reset slot');
     $('create').click();
-    $('name').value = 'Demo';
-    $('nameOk').click();
+    if ($('sheet').open || $('pages').lastChild.textContent !== '4') throw Error('one-click copy');
     $('viewSaved').click();
     if (!$('savedName').textContent.endsWith(' / 3')) throw Error('draft escaped');
     $('sheet').close();
     $('saveAll').click();
     $('viewSaved').click();
-    if (!$('savedName').textContent.includes('Demo')) throw Error('saved copy missing');
+    if (!$('savedName').textContent.endsWith('4 / 4')) throw Error('saved copy missing');
     $('sheet').close();
     $('remove').click();
     $('confirmAction').click();
@@ -320,11 +328,67 @@ async function exercise({ui, load, send}) {
     if (!$('pairAction').disabled || !$('code').hidden) throw Error('offline pairing');
     $('sheet').close();
   });
+  await ui($ => {
+    const pageLabels = () => [...$('pages').children].map(a => a.textContent).join(',');
+    if (pageLabels() !== '1,2,3,4') throw Error('numeric pages');
+    for (let i = 4; i < 12; i++) $('create').click();
+    if ($('pages').children.length !== 10 || !$('create').disabled) throw Error('ten presets max');
+    $('discard').click();
+    if ($('pages').children.length !== 4 || $('create').disabled) throw Error('copy rollback');
+    $('openGuide').click();
+    if (!$('sheet').open || $('guideBox').hidden || !$('guideBox').textContent.includes('3 秒')) throw Error('guide');
+    $('sheet').close();
+    $('openSupport').click();
+    if (!$('sheet').open || $('supportBox').hidden || !$('supportLink').hidden) throw Error('optional donation');
+    $('sheet').close();
+    $('openVoice').click();
+    if (!$('inputMode').textContent.includes('未待命')) throw Error('input mode');
+    $('sheet').close();
+    if (!$('firstEdit').disabled && $('first').value) {
+      $('firstEdit').click();
+      $('alias').value = '显示别名';
+      $('sensorForm').requestSubmit();
+      if (!$('first').selectedOptions[0].text.includes('显示别名')) throw Error('preview updated');
+      $('discard').click();
+      if ($('first').selectedOptions[0].text.includes('显示别名')) throw Error('alias rollback');
+    }
+  });
   console.log('Offline editor, responsive layout, preset drafts and phone view passed.');
 
   await load('http://127.0.0.1:' + fixture.address().port + '/#fixture');
   await ui($ => {
     if ($('first').querySelector('img')) throw Error('label markup');
+    if (!$('secondEdit').disabled) throw Error('empty curve edit');
+    $('firstEdit').click();
+    if (!$('fanBox').hidden) throw Error('not a fan');
+    $('alias').value = 'CPU<>';
+    $('sensorForm').requestSubmit();
+    if (!$('sheet').open || $('modalError').hidden) throw Error('unsafe label');
+    $('alias').value = '处理器';
+    $('sensorForm').requestSubmit();
+    if (!$('first').selectedOptions[0].text.includes('处理器')) throw Error('label in draft');
+    $('second').value = 'FCPU';
+    $('second').dispatchEvent(new Event('change'));
+    if (!$('secondValue').textContent.includes('待标定')) throw Error('unrated fan');
+    $('secondEdit').click();
+    if ($('fanBox').hidden) throw Error('missing fan calibration');
+    $('fanMax').value = '100001';
+    $('sensorForm').requestSubmit();
+    if (!$('sheet').open || $('modalError').hidden) throw Error('bad fan limit');
+    $('fanMax').value = '2400';
+    $('fanMax').dispatchEvent(new Event('input'));
+    if ($('sampleValue').textContent !== '50 %') throw Error('incorrect fan estimate');
+    $('sensorForm').requestSubmit();
+    if ($('secondValue').textContent !== '50 %') throw Error('fan draft');
+    $('second').value = 'FGPU1';
+    $('second').dispatchEvent(new Event('change'));
+    $('secondEdit').click();
+    $('fanMax').value = '2000';
+    $('fanMax').dispatchEvent(new Event('input'));
+    if ($('sampleValue').textContent !== '31 %') throw Error('native percent must take precedence');
+    $('sheet').close();
+    $('second').value = '';
+    $('second').dispatchEvent(new Event('change'));
     $('first').value = 'TGPU1';
     $('first').dispatchEvent(new Event('change'));
   });
@@ -334,6 +398,10 @@ async function exercise({ui, load, send}) {
   await until(() => ui($ => $('dirty').hidden), 'save');
   assert.equal(totals.save, 1);
   assert.deepEqual(state.presets[0].slots[4], ['TGPU1']);
+  assert.deepEqual(state.aliases, {TCPU:'处理器'});
+  assert.deepEqual(state.fanMax, {FCPU:2400});
+  assert.equal(state.presets[0].name, 'Desk', 'keep legacy internal key');
+  assert.equal(await ui($ => $('pages').firstChild.textContent), '1', 'legacy name hidden');
 
   // Close before the request returns, then close with a visible code. Both offers must be cancelled.
   await ui($ => { $('openPair').click(); $('pairAction').click(); $('sheet').close(); });
@@ -364,7 +432,7 @@ async function exercise({ui, load, send}) {
       (await ui($ => $('pairHint').textContent)).startsWith(expected + '。'), 'phone status ' + mode);
     assert.equal(await ui($ => $('displayHelp').hidden), !label);
     if (mode === 'dedicated') {
-      assert(await ui($ => $('displayHelp').textContent.includes('登录后启动') &&
+      assert(await ui($ => $('displayHelp').textContent.includes('随 Windows 登录自动启动') &&
         $('displayHelp').textContent.includes('连接与显示')));
     }
   }
@@ -389,6 +457,22 @@ async function exercise({ui, load, send}) {
   assert.deepEqual(totals, {save:1, pair:3, cancel:2, revoke:1});
   console.log('HTTP fixture, explicit save, QR lifecycle, revoke and stale revision passed.');
   await exerciseHotkeys({ui, load, send});
+  const original = state.presets[0];
+  state.presets = Array.from({length:12}, (_,i) => ({...original, name:'Old ' + i}));
+  state.revision++;
+  await until(() => ui($ => $('pages').children.length === 12), 'all legacy presets');
+  await ui($ => {
+    if ($('pages').children.length !== 12 || !$('create').disabled) throw Error('legacy pages lost');
+    if (![...$('first').options].some(option => option.text.includes('处理器'))) throw Error('alias reload');
+    for (let i = 0; i < 3; i++) {
+      $('remove').click();
+      $('confirmAction').click();
+      if ($('create').disabled !== (i < 2)) throw Error('legacy limit');
+    }
+    $('discard').click();
+    if ($('pages').children.length !== 12) throw Error('legacy rollback');
+  });
+  console.log('Fan calibration, nickname drafts, saved mappings and old presets passed.');
 }
 
 const fixture = http.createServer((req, res) => serve(req, res).catch(error => {

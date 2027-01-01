@@ -16,6 +16,7 @@ const live=process.env.SP_TEST_URI;
     await page.evaluate(()=>document.fonts.ready);
     await page.waitForFunction(()=>[...document.fonts].filter(f=>f.status==='loaded').length>=3);
     if(!live){
+      assert.equal(await page.locator('#pages button').allTextContents().then(items=>items.join('')), '123');
       await page.screenshot({path:'review-output/editor.png',fullPage:true});
       await page.click('#viewSaved');
       await page.waitForFunction(()=>document.querySelector('#savedPanel').getBoundingClientRect().width>0);
@@ -36,12 +37,21 @@ const live=process.env.SP_TEST_URI;
     const next=before==='TCPU'?'TGPU1':'TCPU';
     await page.selectOption('#first',next);
     assert(await page.isEnabled('#saveAll'));
+    await page.click('#firstEdit');
+    await page.fill('#alias','已标记');
+    await page.click('#addSensor');
+    assert((await page.locator('#first option:checked').textContent()).includes('已标记'));
     const saved=live?page.waitForResponse(r=>r.url().endsWith('/api/save')):null;
     await page.click('#saveAll');
     if(live){
-      assert.equal((await saved).status(),200);
+      const response=await saved;
+      assert.equal(response.status(),200);
+      assert.deepEqual((await response.json()).aliases, {[next]:'已标记'});
       await page.reload();
       await page.click('#readouts > button:first-child');
+      await page.click('#firstEdit');
+      assert.equal(await page.inputValue('#alias'), '已标记');
+      await page.click('#sensorForm [data-close]');
       assert.equal(await page.locator('#first').inputValue(),next);
       // Embedded.cs starts the executable with a new, isolated profile and voice disabled.
       await page.click('#openVoice');

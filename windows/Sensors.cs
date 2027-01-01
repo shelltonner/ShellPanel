@@ -9,7 +9,8 @@ using System.Text.RegularExpressions;
 
 internal sealed class Sensor {
     public string id, label, unit;
-    public double? value;
+    public double? value, rpm;
+    public bool needsMax, nativePercent;
     public Sensor(string key, string text, string suffix, double? reading) {
         id=key; label=text; unit=suffix; value=reading;
     }
@@ -42,7 +43,7 @@ internal static class Sensors {
         if(m.Success){
             string n=m.Groups[2].Value;
             switch(m.Groups[1].Value) {
-                case "TDIMMTS":return "内存条 "+n;
+                case "TDIMMTS":return "内存 "+n;
                 case "THDD":return "硬盘 "+n;
                 case "TGPU":return "GPU "+n+" 温度";
                 case "DGPU":case "FGPU":return "GPU "+n+" 风扇";
@@ -64,10 +65,39 @@ internal static class Sensors {
             if(id=="SRTSSFPS" && (v<=0||v>5000)) continue;
             string unit=Unit(id);
             if(unit=="MB/s") v=Math.Round(v/1024.0,3);
+            if(id.StartsWith("DGPU",StringComparison.Ordinal) && (v<0||v>100))continue;
             rows.Add(new Sensor(id,Label(id,m.Groups[2].Value),unit,v));
             if(rows.Count==512) break;
         }
         return rows;
+    }
+    // A fan percentage needs either a matching native duty reading or a user-supplied
+    // rated speed. Never infer a maximum from what happened to be sampled so far.
+    internal static Sensor[] Display(Sensor[] readings,Dictionary<string,int> limits){
+        var duty=new Dictionary<string,double>();
+        foreach(var s in readings){
+            if(s.id.StartsWith("DGPU",StringComparison.Ordinal) && s.value>=0 && s.value<=100)
+                duty["F"+s.id.Substring(1)]=s.value.Value;
+        }
+        var result=new Sensor[readings.Length];
+        for(int i=0;i<readings.Length;i++){
+            var row=readings[i];
+            if(row.unit!="RPM"){
+                result[i]=row;
+                continue;
+            }
+            var fan=new Sensor(row.id,row.label,"%",null){needsMax=true,rpm=row.value>=0?row.value:null};
+            double actual;
+            int max;
+            if(duty.TryGetValue(row.id,out actual)){
+                fan.value=actual;
+                fan.nativePercent=true;
+            }else if(fan.rpm.HasValue && limits!=null && limits.TryGetValue(row.id,out max) && max>0){
+                fan.value=Math.Min(100,Math.Round(100*fan.rpm.Value/max,1,MidpointRounding.AwayFromZero));
+            }
+            result[i]=fan;
+        }
+        return result;
     }
     internal static string Read() {
         foreach(string name in new[]{@"Global\AIDA64_SensorValues","AIDA64_SensorValues"}){
@@ -98,7 +128,7 @@ internal static class Sensors {
         return new[]{
             at(ram,0,"TDIMMTS1"),at(ram,1,"TDIMMTS2"),at(disks,0,"THDD1"),at(disks,1,"THDD2"),
             new[]{"TCPU","FCPU"},new[]{"SCPUUTI","SGPU"+gpu+"UTI"},new[]{"SMEMUTI","SVMEMUSAGE"},
-            new[]{"TGPU"+gpu,ids.Contains("FGPU"+gpu)?"FGPU"+gpu:"DGPU"+gpu},
+            new[]{"TGPU"+gpu,ids.Contains("DGPU"+gpu)?"DGPU"+gpu:"FGPU"+gpu},
             new[]{"SRTSSFPS"},new[]{"SNIC"+nic+"ULRATE","SNIC"+nic+"DLRATE"}
         };
     }

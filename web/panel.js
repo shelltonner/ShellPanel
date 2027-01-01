@@ -1,14 +1,20 @@
-// Shared 2:1 display for the Windows preset editor and the landscape phone.
+// Shared chart renderer for the desktop editor and the full-screen landscape display.
 (function () {
   'use strict';
 
-  var width = 2160, height = 1080;
-  var chartWidth = 652, chartHeight = 325, historyMs = 108000;
+  var width = 2160, headerHeight = 144;
+  var chartWidth = 652, historyMs = 108000;
   var themes = [
     {primary:'#4baaff', secondary:'#c080ff', accent:'#32e2cb', date:'#b573ff',
      time:'#69e3ff', label:'#acbed6', rule:'#283240', reference:'#53647b'},
     {primary:'#86efad', secondary:'#60d6eb', accent:'#e4ed85', date:'#60d6eb',
-     time:'#93ffd9', label:'#adc9bc', rule:'#283b33', reference:'#4c665c'}
+     time:'#93ffd9', label:'#adc9bc', rule:'#283b33', reference:'#4c665c'},
+    {primary:'#ffffff', secondary:'#b5b5b5', accent:'#dedede', date:'#c7c7c7',
+     time:'#fff', label:'#bbb', rule:'#333', reference:'#666', mono:true},
+    {primary:'#ffb454', secondary:'#ff7865', accent:'#ffe69d', date:'#ffa65b',
+     time:'#ffda8c', label:'#dbc6b1', rule:'#443226', reference:'#775946'},
+    {primary:'#ff74c4', secondary:'#57c5ff', accent:'#67f8e7', date:'#ff89d4',
+     time:'#7edaff', label:'#cabeed', rule:'#382a50', reference:'#665781'}
   ];
   var type = 'SPMono, SPHan, "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
   var fonts = null;
@@ -23,22 +29,6 @@
         }));
     }
     return fonts;
-  }
-
-  function box(index) {
-    if (index < 4) return [36 + index * 181, 25, 174, 111];
-    var cell = index - 4;
-    return [24 + cell % 3 * 708, 156 + Math.floor(cell / 3) * 425, 696, 401];
-  }
-
-  function region(x, y) {
-    if (y < 145 && x >= 1430) return 'time';
-    if (y < 145 && x >= 1030 && x < 1420) return 'mic';
-    for (var i = 0; i < 10; i++) {
-      var b = box(i);
-      if (x >= b[0] && x < b[0]+b[2] && y >= b[1] && y < b[1]+b[3]) return i;
-    }
-    return -1;
   }
 
   function sensorUnit(unit) {
@@ -69,6 +59,8 @@
 
   function create(canvas, callbacks) {
     callbacks = callbacks || {};
+    var phone = canvas.id === 'phone';
+    var height = 1080, rowHeight, chartHeight;
     canvas.width = width;
     canvas.height = height;
     var ctx = canvas.getContext('2d', {alpha:false});
@@ -77,6 +69,38 @@
     var current = Object.create(null);
     var at = 0, online = false, preset = {slots:[]}, mic = 'off', colors = themes[0];
     var selected = -1, pending = 0, destroyed = false;
+
+    var levels = [], lastLevelAt = 0, quietTimer, levelPaint = 0;
+    // Keep the header and labels proportional. Give the two rows of plots all
+    // remaining vertical space, including the old preset strip on the phone.
+    function layout() {
+      var previousHeight = canvas.height;
+      if (phone && canvas.clientWidth && canvas.clientHeight) {
+        height = Math.max(620,Math.min(2160,Math.round(width*canvas.clientHeight/canvas.clientWidth)));
+        if (canvas.height !== height) canvas.height = height;
+      }
+      rowHeight = Math.floor((height-headerHeight-(online ? 18 : 80))/2);
+      chartHeight = rowHeight-100;
+      if (phone && canvas.parentElement && (previousHeight !== height || !canvas.parentElement.style.getPropertyValue('--header-height'))) {
+        canvas.parentElement.style.setProperty('--header-height',String(100*headerHeight/height)+'%');
+      }
+    }
+
+    function box(index) {
+      if (index < 4) return [36 + index * 181, 25, 174, 111];
+      var cell = index - 4;
+      return [24 + cell % 3 * 708, 156 + Math.floor(cell / 3) * rowHeight, 696, rowHeight-24];
+    }
+
+    function region(x, y) {
+      if (y < headerHeight && x >= 1430) return 'time';
+      if (y < headerHeight && x >= 1030 && x < 1420) return 'mic';
+      for (var i = 0; i < 10; i++) {
+        var b = box(i);
+        if (x >= b[0] && x < b[0]+b[2] && y >= b[1] && y < b[1]+b[3]) return i;
+      }
+      return -1;
+    }
 
     function text(value, x, y, size, color, align, limit) {
       ctx.font = size + 'px ' + type;
@@ -98,8 +122,8 @@
     function selectedSlot() {
       if (selected < 0) return;
       var b = box(selected);
-      ctx.fillStyle = '#418dff15';
-      ctx.strokeStyle = '#5a9fff';
+      ctx.fillStyle = colors.primary+'18';
+      ctx.strokeStyle = colors.primary;
       ctx.lineWidth = 3;
       ctx.fillRect(b[0],b[1],b[2],b[3]);
       ctx.strokeRect(b[0],b[1],b[2],b[3]);
@@ -127,8 +151,10 @@
     }
 
     function microphone() {
-      var live = mic === 'live', muted = mic === 'muted';
-      var color = live || muted ? '#ff7476' : colors.accent;
+      if (mic === 'off') return;
+      var live = mic === 'live' && levels.length && levels[levels.length-1] > 0;
+      var red = live || mic === 'muted' || mic === 'disconnected';
+      var color = red ? '#ff6368' : colors.accent;
       ctx.save();
       ctx.translate(1080,82);
       ctx.lineCap = 'round';
@@ -145,20 +171,64 @@
       ctx.stroke();
       line(0,19,0,27,color,4);
       line(-10,27,10,27,color,4);
-      if (muted || mic === 'off') {
+      if (mic === 'muted' || mic === 'disconnected') {
         line(-24,23,24,-25,'#000',12);
         line(-24,23,24,-25,color,4);
       }
-      var state = {off:'麦克风已关', muted:'已静音', ready:'麦克风待命', live:'正在传音'};
-      text(state[mic] || state.off,53,1,28,color);
       if (live) {
-        ctx.fillStyle = color;
+        // Each bar comes from the measured peak of a capture interval.
+        // Empty bins stay empty; a flat input never produces a test pattern.
         ctx.beginPath();
-        ctx.arc(256,0,10,0,Math.PI*2);
-        ctx.fill();
+        for (var i = 0; i < levels.length; i++) {
+          var x = 327 - (levels.length-1-i)*6;
+          var radius = 36*Math.sqrt(levels[i]);
+          if (radius <= 0) continue;
+          ctx.moveTo(x,-radius);
+          ctx.lineTo(x,radius);
+        }
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = color;
+        ctx.stroke();
       } else {
-        for (var i = 0; i < 9; i++) line(225+i*8,-3,225+i*8,3,color+'90',4);
+        var state = {muted:'麦克风静音', disconnected:'麦克风未连接'};
+        text(state[mic] || '麦克风待命',48,0,30,color,'left',265);
       }
+      ctx.restore();
+    }
+
+    function resetLevels() {
+      clearTimeout(quietTimer);
+      levels.length = 0;
+      lastLevelAt = 0;
+    }
+
+    function updateLevel(value) {
+      if (destroyed || mic !== 'live' || !Number.isFinite(value) || value < 0 || value > 1) return;
+      var now = Date.now();
+      if (!lastLevelAt || now-lastLevelAt >= 35 || value <= 0) {
+        levels.push(value);
+        if (levels.length > 46) levels.shift();
+        lastLevelAt = now;
+      } else {
+        levels[levels.length-1] = Math.max(levels[levels.length-1],value);
+      }
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(function () {
+        resetLevels();
+        drawMicOnly();
+      },650);
+      if (!pending && !levelPaint) levelPaint = window.requestAnimationFrame(drawMicOnly);
+    }
+
+    // Audio samples arrive much faster than sensor frames. Redraw only their
+    // small area so a speech session does not replot six charts on every tick.
+    function drawMicOnly() {
+      levelPaint = 0;
+      if (destroyed || pending) return;
+      ctx.save();
+      ctx.fillStyle = '#000';
+      ctx.fillRect(1030,20,390,115);
+      microphone();
       ctx.restore();
     }
 
@@ -181,7 +251,7 @@
         return {label:item.label, value:value, nameWidth:nameWidth, valueWidth:ctx.measureText(value).width};
       });
       var stack = top.some(function (item) {
-        return item && (item.nameWidth+item.valueWidth > 204 || item.valueWidth > 108);
+        return item && (item.nameWidth+item.valueWidth > 148 || item.valueWidth > 108);
       });
       top.forEach(function (item,i) {
         var x = 46 + 181*i;
@@ -200,7 +270,7 @@
         if (i < 3) text('/',x+167,84,27,colors.reference,'center');
       });
       text('刷新率',777,84,28,colors.label);
-      text(format(current.SVREFRATE,'Hz'),1010,84,33,'#e5edf5','right',141);
+      text(format(current.SVREFRATE,'Hz'),1010,84,33,colors.mono ? '#fff' : '#e5edf5','right',141);
       microphone();
       clock(new Date(at || Date.now()));
     }
@@ -232,7 +302,7 @@
         sum += value;
         count++;
       }
-      text('FPS',x,y,30,colors.label);
+      text(sensor.label || 'FPS',x,y,30,colors.label,'left',165);
       text('AVG',x+186,y,25,colors.label);
       text(format(count ? sum/count : null,''),x+337,y,30,colors.primary,'right',95);
       text('MIN',x+370,y,25,colors.label);
@@ -277,10 +347,10 @@
 
     function chart(slot) {
       var x = 46+((slot-4)%3)*708;
-      var y = slot < 7 ? 191 : 616, bottom = y+359;
+      var y = headerHeight + 47 + (slot < 7 ? 0 : rowHeight), bottom = y+34+chartHeight;
       var list = readings(slot), single = list.length === 1;
       if (!list.length) {
-        text('未选择监控项目',x+326,y+180,27,colors.reference,'center');
+        text('未选择监控项目',x+326,y+chartHeight/2+17,27,colors.reference,'center');
         return;
       }
       var limits = new Map(), ink = [];
@@ -295,7 +365,7 @@
         }
         limits.set(unit,bounds);
         var color = colorFor(sensor,slot,i);
-        if (i && color === ink[0]) color = colors.primary;
+        if (i && color === ink[0]) color = ink[0] === colors.primary ? colors.secondary : colors.primary;
         ink.push(color);
         if (single && isFPS(sensor)) fpsHeader(sensor,x,y);
         else metric(sensor,x+(i ? chartWidth : 0),y,i===1,color,single?chartWidth:310);
@@ -317,6 +387,7 @@
       ctx.clip();
       ctx.lineJoin = 'round';
       for (var n = 0; n < list.length; n++) {
+        if (colors.mono && n === 1) ctx.setLineDash([16,8]);
         plot(list[n],x,bottom,limits.get(sensorUnit(list[n].unit)),ink[n]);
       }
       ctx.restore();
@@ -331,13 +402,14 @@
         text(mark.label,mark.x,mark.y,22,colors.label);
       });
       if (single && isFPS(list[0]) && !Number.isFinite(current[list[0].id]) && online) {
-        text('等待游戏帧率',x+326,y+182,24,colors.label,'center');
+        text('等待游戏帧率',x+326,y+chartHeight/2+17,24,colors.label,'center');
       }
     }
 
     function draw() {
       pending = 0;
       if (destroyed) return;
+      layout();
       ctx.fillStyle = '#000';
       ctx.fillRect(0,0,width,height);
       ctx.save();
@@ -348,9 +420,10 @@
       }
       selectedSlot();
       header();
-      [144,567,992].forEach(function (y) { line(46,y,2114,y,colors.rule,2); });
+      line(46,headerHeight,2114,headerHeight,colors.rule,2);
+      line(46,headerHeight+rowHeight,2114,headerHeight+rowHeight,colors.rule,2);
       for (var slot=4; slot<10; slot++) chart(slot);
-      if (!online) text('等待 AIDA64 监控数据',1080,1032,27,colors.label,'center');
+      if (!online) text('等待 AIDA64 监控数据',1080,height-40,27,colors.label,'center');
       ctx.restore();
     }
 
@@ -366,19 +439,28 @@
       var now = Number.isFinite(status.at) ? status.at : Date.now();
       online = !!status.online;
       mic = status.mic || 'off';
-      colors = status.theme === 1 ? themes[1] : themes[0];
+      if (mic !== 'live') resetLevels();
+      else if (Number.isFinite(status.level)) updateLevel(status.level);
+      colors = validTheme(status.theme) ? themes[status.theme] : themes[0];
       if (!online || now < at || now-at > 4500) samples.length = 0;
       at = now;
       current = Object.create(null);
       (items || []).forEach(function (sensor) {
         if (!sensor || !sensor.id) return;
+        var unit = sensor.unit || '';
+        var label = sensor.label || sensor.name || sensor.id;
+        var value = sensor.value;
+        if (/^rpm$/i.test(unit)) {
+          // Legacy peers cannot provide a calibrated fan percentage.
+          unit = '%';
+          value = null;
+        }
         var prior = sensors.get(sensor.id);
-        if (prior && prior.unit !== (sensor.unit || '')) {
-          // A remapped ID with a different unit must start its own curve.
+        if (prior && prior.unit !== unit) {
           samples.forEach(function (row) { delete row.values[sensor.id]; });
         }
-        sensors.set(sensor.id,{id:sensor.id, label:sensor.label || sensor.name || sensor.id, unit:sensor.unit || ''});
-        if (online && Number.isFinite(sensor.value)) current[sensor.id] = sensor.value;
+        sensors.set(sensor.id,{id:sensor.id, label:label, unit:unit});
+        if (online && Number.isFinite(value)) current[sensor.id] = value;
       });
       if (online) {
         if (samples.length && samples[samples.length-1].at === at) samples.pop();
@@ -392,15 +474,19 @@
       var bounds = canvas.getBoundingClientRect();
       var target = region((event.clientX-bounds.left)*width/bounds.width,
                           (event.clientY-bounds.top)*height/bounds.height);
-      if (target === 'mic' && callbacks.onMute) callbacks.onMute();
+      if (target === 'mic' && mic !== 'off' && callbacks.onMute) callbacks.onMute();
       else if (target === 'time' && callbacks.onTheme) callbacks.onTheme();
       else if (typeof target === 'number' && target >= 0 && callbacks.onSlot) callbacks.onSlot(target);
     }
 
+    // The editor can receive a tap before fonts load or the first frame runs.
+    layout();
+    if (phone) window.addEventListener('resize',repaint);
     canvas.addEventListener('click',click);
     loadFonts().then(repaint);
     return {
       update:update,
+      level:updateLevel,
       select:function (index) {
         selected = Number.isInteger(index) && index >= 0 && index < 10 ? index : -1;
         repaint();
@@ -408,6 +494,9 @@
       destroy:function () {
         destroyed = true;
         canvas.removeEventListener('click',click);
+        if (phone) window.removeEventListener('resize',repaint);
+        resetLevels();
+        if (levelPaint) window.cancelAnimationFrame(levelPaint);
         if (pending) window.cancelAnimationFrame(pending);
         samples.length = 0;
         sensors.clear();
@@ -416,6 +505,10 @@
   }
 
   window.ShellPanel = {create:create};
+
+  function validTheme(value) {
+    return Number.isInteger(value) && value >= 0 && value < themes.length;
+  }
 
   function startPhone(canvas) {
     var view = create(canvas, {});
@@ -428,8 +521,11 @@
     var clockButton = document.getElementById('clock');
     var micButton = document.getElementById('microphone');
     var hint = document.getElementById('hint');
-    var frame = null, page = 0, pressed = null, showTimer, longPress, expiry;
-    var lastMessage = '', theme = restore('theme') === '1' ? 1 : 0;
+    var voiceWarning = document.getElementById('voiceWarning');
+    var voiceEnabled = false;
+    var frame = null, page = 0, pressed = null, longPress, expiry;
+    var theme = Number(restore('theme'));
+    if (!validTheme(theme)) theme = 0;
     var chosen = restore('preset');
 
     function restore(key) {
@@ -439,24 +535,49 @@
       try { localStorage.setItem(key,value); } catch (e) { /* Temporary display session. */ }
     }
 
-    function notice(value) {
-      clearTimeout(showTimer);
-      hint.textContent = value;
-      hint.hidden = false;
-      showTimer = setTimeout(function () { hint.hidden = true; },2000);
+    function publishTheme() {
+      display.style.setProperty('--ink',themes[theme].time);
+      display.style.setProperty('--caption',themes[theme].label);
+      if (window.Native && window.Native.theme) window.Native.theme(theme);
     }
+
+    window.setTheme = function (index) {
+      if (locked || !validTheme(index) || index === theme) return;
+      theme = index;
+      remember('theme',String(theme));
+      publishTheme();
+      paint();
+    };
+    publishTheme();
+
+    window.micLevel = function (value) {
+      if (frame && !locked) view.level(value);
+    };
 
     function showSettings() {
       if (locked) return;
+      cancel();
       if (window.Native && window.Native.settings) window.Native.settings();
       else reason.textContent = '请在 Android 应用中打开「连接与显示」';
     }
 
+    function controls() {
+      voiceWarning.hidden = locked || !!frame || !voiceEnabled;
+      settings.hidden = locked;
+      clockButton.hidden = locked || !frame;
+      micButton.hidden = locked || !frame || frame.mic === 'off';
+      if (!micButton.hidden) {
+        var label = frame.mic === 'muted' ? '取消麦克风静音' : '麦克风静音';
+        micButton.setAttribute('aria-label',frame.mic === 'disconnected' ? '检查麦克风连接' : label);
+      }
+    }
+
     function paint() {
+      controls();
       if (!frame) return;
       var active = frame.presets[page];
-      view.update(active,frame.sensors,{at:frame.at,online:frame.online,mic:frame.mic,theme:theme});
-      micButton.setAttribute('aria-label',frame.mic === 'off' ? '启用麦克风' : '切换麦克风静音');
+      view.update(active,frame.sensors,{at:frame.at,online:frame.online,
+          mic:locked ? 'off' : frame.mic,level:frame.level,theme:theme});
     }
 
     function switchPage(delta) {
@@ -465,35 +586,33 @@
       chosen = frame.presets[page].name;
       remember('preset',chosen);
       paint();
-      notice((page+1)+' / '+frame.presets.length+'　'+chosen);
     }
 
     function cancel() {
       clearTimeout(longPress);
       pressed = null;
+      hint.hidden = true;
     }
 
-    window.powerState = function (mode, seconds) {
+    // Legacy hosts may send a second argument. Let Android own the display timeout.
+    window.powerState = function (mode) {
       if (mode !== 'normal' && mode !== 'dedicated' && mode !== 'locked') return;
+      var changed = locked !== (mode === 'locked');
       locked = mode === 'locked';
-      settings.hidden = clockButton.hidden = micButton.hidden = locked;
-      if (locked) {
-        cancel();
-        hint.hidden = true;
-      }
-      // This line belongs to the waiting screen. System timeout starts after keep-awake clears.
+      if (locked) cancel();
+      if (changed) paint();
+      else controls();
       powerHint.hidden = false;
       if (locked) powerHint.textContent = '已锁屏 · 解锁后可操作';
       else if (mode === 'normal') powerHint.textContent = '普通模式 · 前台常亮';
-      else powerHint.textContent = '专用副屏 · ' + (seconds > 0
-        ? '约 ' + seconds + ' 秒后取消常亮' : '已取消常亮，按系统设置息屏');
+      else powerHint.textContent = '专用副屏 · 等待时按系统设置息屏';
     };
 
     function disconnect() {
       if (!frame) return;
       cancel();
       frame = null;
-      hint.hidden = true;
+      controls();
       offline.hidden = false;
       reason.textContent = '电脑连接已断开，正在等待重连';
       view.update(null,[],{online:false,mic:'off'});
@@ -506,53 +625,56 @@
       }
       clearTimeout(expiry);
       expiry = setTimeout(disconnect,4500);
-      var first = !frame;
+      if (!frame) cancel();
       var names = next.presets.map(function (item) { return item.name; });
       var index = names.indexOf(chosen);
       page = index >= 0 ? index : Math.min(page,names.length-1);
       chosen = names[page];
-      frame = next;
+      var state = next.voice === false ? 'off' : next.mic || 'off';
+      var effective = next.voice && state === 'off' ? 'disconnected' : state;
+      frame = Object.assign({},next,{mic:effective});
+      // Remember the last desktop preference only until the next frame.
+      // A disconnect must not make an enabled mic look as if it was disabled.
+      voiceEnabled = frame.voice === true || frame.mic !== 'off';
       offline.hidden = true;
       paint();
-      if (first && !locked) {
-        notice((names.length > 1 ? '左右滑动切换预设　·　' : '')+'长按时间 5 秒打开「连接与显示」');
-      } else if (!locked && frame.mic !== lastMessage && frame.mic === 'muted') {
-        notice('麦克风已静音');
-      }
-      lastMessage = frame.mic;
     };
 
-    settings.addEventListener('click',showSettings);
-    display.addEventListener('contextmenu',function (event) { event.preventDefault(); });
-    display.addEventListener('pointerdown',function (event) {
-      if (locked || !frame || !event.isPrimary || event.button !== 0) {
+    function begin(event) {
+      if (locked || pressed || !event.isPrimary || event.button !== 0 || event.target === settings) {
         cancel();
         return;
       }
-      pressed = {id:event.pointerId,x:event.clientX,y:event.clientY,target:event.target,moved:false};
-      if (event.target === clockButton) {
-        longPress = setTimeout(function () {
-          cancel();
-          showSettings();
-        },5000);
-      }
-    });
+      pressed = {id:event.pointerId,x:event.clientX,y:event.clientY,target:event.target,moved:false,
+                 started:Date.now()};
+      hint.hidden = false;
+      longPress = setTimeout(function () {
+        cancel();
+        if (!document.hidden) showSettings();
+      },3000);
+    }
+
+    settings.addEventListener('click',showSettings);
+    display.addEventListener('contextmenu',function (event) { event.preventDefault(); });
+    display.addEventListener('pointerdown',begin);
     display.addEventListener('pointermove',function (event) {
       if (!pressed || event.pointerId !== pressed.id) return;
       if (Math.abs(event.clientX-pressed.x) > 12 || Math.abs(event.clientY-pressed.y) > 12) {
         pressed.moved = true;
         clearTimeout(longPress);
+        hint.hidden = true;
       }
     });
     display.addEventListener('pointercancel',cancel);
     display.addEventListener('pointerup',function (event) {
-      if (!pressed || !frame || event.pointerId !== pressed.id) return;
+      if (!pressed || event.pointerId !== pressed.id) return;
       var gesture = pressed;
       cancel();
+      if (!frame || locked) return;
       var dx = event.clientX-gesture.x, dy = event.clientY-gesture.y;
       if (Math.abs(dx) > Math.max(40,display.clientWidth*0.08) && Math.abs(dx) > Math.abs(dy)*1.6) {
         switchPage(dx < 0 ? 1 : -1);
-      } else if (!gesture.moved && Math.abs(dx) < 13 && Math.abs(dy) < 13 &&
+      } else if (!gesture.moved && Date.now()-gesture.started < 650 && Math.abs(dx) < 13 && Math.abs(dy) < 13 &&
                  document.elementFromPoint(event.clientX,event.clientY) === gesture.target) {
         if (gesture.target === clockButton || gesture.target === micButton) activate(gesture.target);
       }
@@ -561,10 +683,8 @@
     function activate(target) {
       if (locked || !frame) return;
       if (target === clockButton) {
-        theme = 1-theme;
-        remember('theme',String(theme));
-        paint();
-      } else if (target === micButton && window.Native && window.Native.toggleMic) {
+        window.setTheme((theme+1)%themes.length);
+      } else if (target === micButton && frame.mic !== 'off' && window.Native && window.Native.toggleMic) {
         window.Native.toggleMic();
       }
     }
@@ -579,6 +699,8 @@
       if (document.hidden) cancel();
     });
     window.addEventListener('blur',cancel);
+    window.addEventListener('pagehide',cancel);
+    controls();
   }
 
   var phone = document.getElementById('phone');

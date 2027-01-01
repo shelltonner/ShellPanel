@@ -19,8 +19,27 @@ internal sealed class Settings {
     public bool voice {get;set;}
     public string device {get;set;}
     public int revision {get;set;}
-    internal TalkShortcut Check(){
-        if(presets==null || presets.Length<1 || presets.Length>12) throw new ArgumentException("请保留 1 至 12 套预设");
+    public Dictionary<string,string> aliases {get;set;}
+    public Dictionary<string,int> fanMax {get;set;}
+    static bool ValidId(string id){
+        return id!=null && Regex.IsMatch(id,@"\A[A-Z0-9_.:-]{1,64}\z");
+    }
+    internal TalkShortcut Check(int pageLimit=10){
+        if(aliases==null)aliases=new Dictionary<string,string>();
+        if(fanMax==null)fanMax=new Dictionary<string,int>();
+        if(aliases.Count>512 || fanMax.Count>512)throw new ArgumentException("自定义监控项目过多");
+        foreach(var key in aliases.Keys.ToArray()){
+            string label=aliases[key];
+            if(!ValidId(key) || String.IsNullOrWhiteSpace(label) || label.Trim().Length>20 ||
+                Regex.IsMatch(label,@"[\p{Cc}\p{Cf}<>]"))
+                throw new ArgumentException("监控名称需为 1 至 20 个字符，不能包含控制符或尖括号");
+            aliases[key]=label.Trim();
+        }
+        foreach(var max in fanMax){
+            if(!ValidId(max.Key)||!max.Key.StartsWith("F",StringComparison.Ordinal)||max.Value<1||max.Value>100000)
+                throw new ArgumentException("风扇最高转速需为 1 至 100000 之间的整数");
+        }
+        if(presets==null || presets.Length<1 || presets.Length>pageLimit) throw new ArgumentException("请保留 1 至 10 套预设，旧版超出部分可以逐步删减");
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(var p in presets){
             if(p==null || String.IsNullOrWhiteSpace(p.name) || p.name.Length>20 ||
@@ -30,7 +49,7 @@ internal sealed class Settings {
             for(int k=0;k<10;k++){
                 var ids=p.slots[k];
                 if(ids==null||ids.Length>(k<4?1:2)||ids.Distinct().Count()!=ids.Length||
-                    ids.Any(id=>id==null||!Regex.IsMatch(id,@"\A[A-Z0-9_.:-]{1,64}\z")))
+                    ids.Any(id=>!ValidId(id)))
                     throw new ArgumentException("监控项目无效或重复");
             }
         }
@@ -71,14 +90,20 @@ internal sealed class MonitorState : IDisposable {
     bool AllowsVoice {get{return phoneView==""||phoneView=="normal"||phoneView=="dedicated";}}
     AudioSink output;
     readonly System.Threading.Timer timer;
+    readonly TalkInput input;
+    IntPtr focus;
+    bool disposed;
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     public MonitorState(bool start){
         if(File.Exists(Store.PathFor("settings.json"))){
-            config=Store.Decode<Settings>(File.ReadAllText(Store.PathFor("settings.json")));shortcut=config.Check();
+            config=Store.Decode<Settings>(File.ReadAllText(Store.PathFor("settings.json")));shortcut=config.Check(12);
         }
         if(start) Poll();
         else Sample(new List<Sensor>());
-        if(start)timer=new System.Threading.Timer(t=>Tick(),null,0,35);
+        if(start){
+            input=new TalkInput(this);
+            timer=new System.Threading.Timer(t=>Tick(),null,0,35);
+        }
     }
     internal void Poll(){
         List<Sensor> rows;
@@ -94,15 +119,16 @@ internal sealed class MonitorState : IDisposable {
         cooling[5]=new[]{slots[2][0],slots[3][0]};
         cooling[6]=new[]{slots[0][0],slots[1][0]};
         cooling[8]=games[5];cooling[9]=new[]{slots[4][1],slots[7][1]};
-        return new[]{new Preset{name="日常",slots=slots},new Preset{name="游戏",slots=games},
-            new Preset{name="散热",slots=cooling}};
+        return new[]{new Preset{name="1",slots=slots},new Preset{name="2",slots=games},
+            new Preset{name="3",slots=cooling}};
     }
     internal void Sample(List<Sensor> rows){
         lock(gate){
             online=rows.Count>0;
             defaults=Sensors.Recommend(rows);
             if(config==null||config.revision==0){
-                config=new Settings{presets=StarterPages(defaults),hotkey="F8",voice=false,device="",revision=0};
+                config=new Settings{presets=StarterPages(defaults),hotkey="F8",voice=false,device="",revision=0,
+                    aliases=new Dictionary<string,string>(),fanMax=new Dictionary<string,int>()};
             }
             var ids=new HashSet<string>(rows.Select(s=>s.id));
             foreach(string id in defaults.Concat(config.presets.SelectMany(p=>p.slots)).SelectMany(t=>t))
@@ -112,13 +138,25 @@ internal sealed class MonitorState : IDisposable {
     }
     static string[] Devices(){try{return AudioSink.Devices();}catch{return new string[0];}}
     internal bool Save(Settings next){
-        var nextShortcut=next.Check();
+        // Previously saved 11/12-page collections can shrink without losing other pages.
+        int limit;
+        lock(gate){
+            limit=Math.Max(10,config.presets.Length);
+            // Earlier editors omit both maps. An explicit empty map clears them.
+            if(next.aliases==null)next.aliases=new Dictionary<string,string>(config.aliases);
+            if(next.fanMax==null)next.fanMax=new Dictionary<string,int>(config.fanMax);
+        }
+        var nextShortcut=next.Check(limit);
         if(next.voice && Devices().Count(n=>n==next.device)!=1) throw new ArgumentException("音频设备已断开或重名，请重新选择");
         lock(gate){
             if(config.revision!=next.revision)return false;
             next.revision=checked(next.revision+1);
-            Store.Put("settings.json",Encoding.UTF8.GetBytes(Store.Json(next)));
-            StopTalk();config=next;shortcut=nextShortcut;changed.Set();
+            byte[] payload=Encoding.UTF8.GetBytes(Store.Json(next));
+            if(payload.Length>65536)throw new ArgumentException("预设数据过大，请精简自定义名称");
+            // Keep the live snapshot detached from the editor's mutable draft.
+            var committed=Store.Decode<Settings>(Encoding.UTF8.GetString(payload));
+            Store.Put("settings.json",payload);
+            ReleaseInput();config=committed;shortcut=nextShortcut;changed.Set();
             return true;
         }
     }
@@ -127,7 +165,9 @@ internal sealed class MonitorState : IDisposable {
         bool paired=link.Paired,connected=link.Connected;
         string[] addresses=Link.Addresses(),devices=Devices();
         lock(gate){
-            return Store.Json(new{at=Store.Now,online=online,sensors=values,defaults=defaults,presets=config.presets,
+            return Store.Json(new{at=Store.Now,online=online,sensors=Sensors.Display(values,config.fanMax),defaults=defaults,presets=config.presets,
+                aliases=config.aliases,fanMax=config.fanMax,level=Level,
+                inputMode=!CanTalk()||focus==IntPtr.Zero?"off":input!=null&&input.Listening?"raw":"poll",
                 revision=config.revision,paired=paired,connected=connected,phoneView=connected?phoneView:"",mic=active && config.voice ? phoneMic : "off",devices=devices,device=config.device,
                 hotkey=config.hotkey,voice=config.voice,addresses=addresses});
         }
@@ -137,15 +177,34 @@ internal sealed class MonitorState : IDisposable {
             // Only send readings that the user has chosen for the phone.
             var keys=new HashSet<string>(config.presets.SelectMany(p=>p.slots).SelectMany(a=>a));
             keys.Add("SVREFRATE");
-            return Store.Json(new{at=Store.Now,online=online,sensors=values.Where(v=>keys.Contains(v.id)).ToArray(),
-                presets=config.presets,displayStatus=true,mic=Mic,talk=talk});
+            var readings=Sensors.Display(values,config.fanMax).Where(v=>keys.Contains(v.id)).Select(v=>{
+                string alias;
+                return new {id=v.id,label=config.aliases.TryGetValue(v.id,out alias)?alias:v.label,unit=v.unit,value=v.value};
+            }).ToArray();
+            return Store.Json(new{at=Store.Now,online=online,sensors=readings,
+                presets=config.presets,displayStatus=true,voice=config.voice,mic=Mic,level=Level,talk=talk});
         }
     }
     volatile bool active;
     public void SetConnection(bool connected){
-        lock(gate){active=connected;phoneView="";phoneMic="off";shortcut.Reset();StopTalk();}
+        lock(gate){active=connected;phoneView="";phoneMic="off";ReleaseInput();}
+    }
+    double peak;
+    int sampleTick;
+    double Level {
+        get{return active && config.voice && talk>0 && phoneMic=="live" &&
+            unchecked((uint)(Environment.TickCount-sampleTick))<500 ? peak : 0;}
+    }
+    internal static double Peak(byte[] pcm){
+        int high=0;
+        for(int i=0;i+1<pcm.Length;i+=2){
+            int value=(short)(pcm[i] | (pcm[i+1]<<8));
+            high=Math.Max(high,Math.Abs(value));
+        }
+        return high/32768.0;
     }
     void StopTalk(){
+        peak=0;
         if(talk>0)changed.Set();
         if(phoneMic=="live")phoneMic="ready";
         talk=0;
@@ -161,8 +220,7 @@ internal sealed class MonitorState : IDisposable {
     internal string BeginCapture(){
         lock(gate){
             if(Capturing())return null;
-            StopTalk();
-            shortcut.Reset();
+            ReleaseInput();
             captureTime.Restart();
             captureLease=Guid.NewGuid().ToString("N");
             return captureLease;
@@ -179,20 +237,58 @@ internal sealed class MonitorState : IDisposable {
         }
     }
     static bool KeyDown(Keys key){return (GetAsyncKeyState((int)key)&0x8000)!=0;}
-    void Tick(){SampleShortcut(KeyDown);}
-    internal void SampleShortcut(Func<Keys,bool> down){
+    bool CanTalk(){
+        return !disposed && active && AllowsVoice && config.voice &&
+               (phoneMic=="ready" || phoneMic=="live") && !Capturing();
+    }
+    void ReleaseInput(){
+        StopTalk();
+        shortcut.Reset();
+        focus=IntPtr.Zero;
+        if(input!=null && input.Listening)input.Enable(false);
+    }
+    internal void InterruptShortcut(){lock(gate)ReleaseInput();}
+    void ApplyShortcut(bool pressed){
+        if(!pressed){
+            if(talk!=0)StopTalk();
+            return;
+        }
+        if(talk==0&&phoneMic=="ready"){
+            lastId=lastId==Int32.MaxValue?1:lastId+1;
+            talk=lastId;
+            changed.Set();
+        }
+    }
+    void Tick(){
         lock(gate){
-            if(!active||!AllowsVoice||!config.voice||Capturing())return;
-            if(phoneMic!="ready" && phoneMic!="live"){shortcut.Reset();return;}
-            if(!shortcut.Update(down)){
-                if(talk!=0)StopTalk();
+            if(!CanTalk()){
+                if(focus!=IntPtr.Zero)ReleaseInput();
                 return;
             }
-            if(talk==0&&phoneMic=="ready"){
-                lastId=lastId==Int32.MaxValue?1:lastId+1;
-                talk=lastId;
-                changed.Set();
+            IntPtr current=input.Foreground();
+            if(current==IntPtr.Zero || (focus!=IntPtr.Zero && focus!=current)){
+                ReleaseInput();
+                return;
             }
+            if(focus==IntPtr.Zero){
+                focus=current;
+                if(input.Enable(true))shortcut.Listen(KeyDown);
+            }
+            if(input.Listening)ApplyShortcut(shortcut.StillHeld(KeyDown,Environment.TickCount));
+            else ApplyShortcut(shortcut.Update(KeyDown));
+        }
+    }
+    internal void PhysicalShortcut(Keys key,bool pressed){
+        lock(gate){
+            if(!CanTalk() || input==null || !input.Listening || !shortcut.Accepts(key))return;
+            if(focus==IntPtr.Zero || input.Foreground()!=focus){ReleaseInput();return;}
+            ApplyShortcut(shortcut.PhysicalKey(key,pressed,Environment.TickCount));
+        }
+    }
+    internal void SampleShortcut(Func<Keys,bool> down){
+        lock(gate){
+            if(!CanTalk()){shortcut.Reset();return;}
+            ApplyShortcut(shortcut.Update(down));
         }
     }
     public void PhoneStatus(int status){
@@ -208,15 +304,13 @@ internal sealed class MonitorState : IDisposable {
             }
             if(!AllowsVoice){
                 phoneMic="off";
-                shortcut.Reset();
-                StopTalk();
+                ReleaseInput();
                 return;
             }
             if(!config.voice){phoneMic="off";return;}
             if(status==-3||status==0){
                 phoneMic=status==-3?"muted":"off";
-                shortcut.Reset();
-                if(talk!=0)StopTalk();
+                ReleaseInput();
             }else if(status==-2)phoneMic="ready";
             else if(status==-4&&talk>0)phoneMic="live";
         }
@@ -224,9 +318,14 @@ internal sealed class MonitorState : IDisposable {
     public void Audio(int id,byte[] pcm){
         lock(gate){
             if(id==0||talk!=id||!active||!AllowsVoice||!config.voice)return;
-            try{if(output==null)output=new AudioSink(config.device);output.Push(pcm);}
-            catch{StopTalk();shortcut.Reset();}
+            try{if(output==null)output=new AudioSink(config.device);output.Push(pcm);
+                peak=Peak(pcm);sampleTick=Environment.TickCount;}
+            catch{ReleaseInput();}
         }
     }
-    public void Dispose(){if(timer!=null)timer.Dispose();SetConnection(false);}
+    public void Dispose(){
+        if(timer!=null)timer.Dispose();
+        lock(gate){disposed=true;SetConnection(false);}
+        if(input!=null)input.Dispose();
+    }
 }

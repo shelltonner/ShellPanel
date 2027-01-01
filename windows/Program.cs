@@ -8,8 +8,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("ShellPanel")]
 [assembly: AssemblyProduct("ShellPanel")]
-[assembly: AssemblyVersion("0.1.0.3")]
-[assembly: AssemblyInformationalVersion("0.1.0-alpha.3")]
+[assembly: AssemblyVersion("0.1.0.4")]
+[assembly: AssemblyInformationalVersion("0.1.0-alpha.4")]
 
 internal static class Program {
     internal static void Register(){
@@ -27,15 +27,15 @@ internal static class Program {
         return args.Length==1 && args[0]=="--tray";
     }
     static void AddLoginOption(ContextMenuStrip menu){
-        var item=new ToolStripMenuItem("登录后启动");
+        var item=new ToolStripMenuItem("随 Windows 登录自动启动");
         menu.Items.Add(item);
         menu.Opening+=(o,e)=>{
             try{
                 item.Checked=LoginStartup.Enabled();
-                item.Text="登录后启动";
+                item.Text="随 Windows 登录自动启动";
             }catch(Exception){
                 item.Checked=false;
-                item.Text="登录后启动（无法读取）";
+                item.Text="随 Windows 登录自动启动（无法读取）";
             }
         };
         item.Click+=(o,e)=>{
@@ -66,7 +66,7 @@ internal static class Program {
                     menu.Items.Add("暂停连接并退出",null,(o,e)=>Application.Exit());
                     icon.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Application;
                     icon.ContextMenuStrip=menu;
-                    icon.Text="ShellPanel · 0.1.0-alpha.3";
+                    icon.Text="ShellPanel · 0.1.0-alpha.4";
                     icon.DoubleClick+=(o,e)=>Open(editor);icon.Visible=true;
                     int ticks=0;
                     refresh.Interval=500;refresh.Tick+=(o,e)=>{
