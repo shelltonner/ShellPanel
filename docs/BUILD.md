@@ -1,14 +1,49 @@
 # 从源码构建
 
-Windows 10/11 x64，使用 PowerShell 7、.NET Framework 4.8 自带的 csc、JDK 22 和 Android SDK。设置 JAVA_HOME 和 ANDROID_HOME，安装 Android SDK Build Tools 34.0.0 与 API 35 的 android.jar（使用 aapt2 打包，最低运行版本仍为 API 27）。也可直接指定 -Jdk、-BuildTools 和 -Platform 三个路径。首次构建需联网访问 Maven Central 和 NuGet。
+在 Windows 10/11 x64 上解压或克隆完整仓库，在项目根目录打开 PowerShell 7。只想体验编辑器时，直接用浏览器打开 `web/index.html` 即可。
+
+## 准备工具
+
+| 构建目标 | 所需工具 |
+| --- | --- |
+| Windows | .NET Framework 4.8 及其 64 位 C# 编译器 `csc.exe` |
+| Android | JDK 22、Android SDK Build Tools 34.0.0、Android SDK Platform 35 |
+| 两端通用 | PowerShell 7、`curl.exe`，首次构建需要联网下载对应依赖 |
+
+将 `JAVA_HOME` 设为 JDK 根目录，`ANDROID_HOME` 设为 Android SDK 根目录。脚本默认查找 `build-tools\34.0.0` 和 `platforms\android-35\android.jar`。也可用 `-Jdk` 指定 JDK 根目录、`-BuildTools` 指定工具目录、`-Platform` 指定 `android.jar` 文件。应用最低运行版本为 Android 8.1（API 27）。
+
+## 编译与安装
+
+两端一起构建，运行以下命令。
 
 ```powershell
 .\build.ps1
-.\build.ps1 -Target Windows -WithDriver
+```
+
+| 输出文件 | 用途 |
+| --- | --- |
+| `dist/ShellPanel.exe` | 直接运行的 Windows 托盘程序 |
+| `dist/ShellPanel-Setup.exe` | 为当前 Windows 账户安装同一程序。与直接运行二选一 |
+| `dist/ShellPanel.apk` | 复制到手机后安装，桌面图标名为 ShellPanel Open |
+
+Windows 程序暂未做代码签名。首次构建 Android 时，脚本会生成本地预览签名文件 `local/preview.p12` 和 `local/preview.key`。若需要覆盖更新，请妥善保留这两个文件。**不要上传签名材料或将预览签名用于正式发行。** 签名不同的 APK 无法直接覆盖安装，卸载会清除应用数据。
+
+只需其中一端时，选择相应命令。
+
+```powershell
+.\build.ps1 -Target Windows
 .\build.ps1 -Target Android
 ```
 
-默认不下载驱动。指定 -WithDriver 会额外从厂商下载标准版压缩包用于 Windows 安装器，构建过程中不运行驱动安装。第三方包在 build/deps 下按 SHA-256 核对。构建结果位于 dist。首次 Android 构建在 local 目录生成独立预览签名材料。请限制访问，不要上传或将其用作正式发布凭据。不同签名不能直接覆盖安装。
+脚本从 NuGet 获取 QRCoder，从 Maven Central 获取 ZXing Core，在 `build/deps` 下缓存依赖并校验 SHA-256。默认不下载音频驱动。只有需要把原厂 VB-CABLE 标准版 ZIP 放入 Windows 安装器时，才使用以下选项。构建过程不会运行驱动安装程序。
+
+```powershell
+.\build.ps1 -Target Windows -WithDriver
+```
+
+自行分发构建产物前，请随附 [GPLv3 正文](../LICENSE)、[许可声明](../NOTICE.md)和适用的[第三方声明](THIRD-PARTY.md)，并按 GPLv3 提供与该构建对应的源码。
+
+## 验证
 
 仅运行 Windows 回归用 `.\build.ps1 -Target Test`。完整回归先构建两端，安装 Node.js 22 以上、可由 Node 解析的 playwright 及 Chrome，然后运行 `.\tests\run.ps1`。该测试使用隔离的配置目录、模拟数据、真实回环 TLS 和本机只读传感器检查。它不会启动安装向导或在手机上安装应用。
 
