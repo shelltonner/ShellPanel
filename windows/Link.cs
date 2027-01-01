@@ -191,7 +191,7 @@ internal sealed class Link : IDisposable {
                         lock(gate){
                             if(current!=client)return;
                             if(n==-1){Revoke();return;}
-                            if(n < -4)return;
+                            if(n < -9)return;
                             if(n>0)monitor.Audio(n,pcm);
                             else monitor.PhoneStatus(n);
                         }

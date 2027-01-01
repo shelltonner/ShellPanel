@@ -66,7 +66,9 @@ internal sealed class MonitorState : IDisposable {
     string captureLease;
     readonly System.Diagnostics.Stopwatch captureTime=new System.Diagnostics.Stopwatch();
     int lastId,talk;
-    string phoneMic="off";
+    string phoneMic="off",phoneView="";
+    // Empty means an older client that only sends microphone status.
+    bool AllowsVoice {get{return phoneView==""||phoneView=="normal"||phoneView=="dedicated";}}
     AudioSink output;
     readonly System.Threading.Timer timer;
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
@@ -126,7 +128,7 @@ internal sealed class MonitorState : IDisposable {
         string[] addresses=Link.Addresses(),devices=Devices();
         lock(gate){
             return Store.Json(new{at=Store.Now,online=online,sensors=values,defaults=defaults,presets=config.presets,
-                revision=config.revision,paired=paired,connected=connected,mic=active && config.voice ? phoneMic : "off",devices=devices,device=config.device,
+                revision=config.revision,paired=paired,connected=connected,phoneView=connected?phoneView:"",mic=active && config.voice ? phoneMic : "off",devices=devices,device=config.device,
                 hotkey=config.hotkey,voice=config.voice,addresses=addresses});
         }
     }
@@ -136,12 +138,12 @@ internal sealed class MonitorState : IDisposable {
             var keys=new HashSet<string>(config.presets.SelectMany(p=>p.slots).SelectMany(a=>a));
             keys.Add("SVREFRATE");
             return Store.Json(new{at=Store.Now,online=online,sensors=values.Where(v=>keys.Contains(v.id)).ToArray(),
-                presets=config.presets,mic=Mic,talk=talk});
+                presets=config.presets,displayStatus=true,mic=Mic,talk=talk});
         }
     }
     volatile bool active;
     public void SetConnection(bool connected){
-        lock(gate){active=connected;phoneMic="off";shortcut.Reset();StopTalk();}
+        lock(gate){active=connected;phoneView="";phoneMic="off";shortcut.Reset();StopTalk();}
     }
     void StopTalk(){
         if(talk>0)changed.Set();
@@ -180,7 +182,7 @@ internal sealed class MonitorState : IDisposable {
     void Tick(){SampleShortcut(KeyDown);}
     internal void SampleShortcut(Func<Keys,bool> down){
         lock(gate){
-            if(!active||!config.voice||Capturing())return;
+            if(!active||!AllowsVoice||!config.voice||Capturing())return;
             if(phoneMic!="ready" && phoneMic!="live"){shortcut.Reset();return;}
             if(!shortcut.Update(down)){
                 if(talk!=0)StopTalk();
@@ -195,7 +197,22 @@ internal sealed class MonitorState : IDisposable {
     }
     public void PhoneStatus(int status){
         lock(gate){
-            if(!active||!config.voice){phoneMic="off";return;}
+            if(!active)return;
+            // Authenticated display reports are independent of microphone permissions.
+            switch(status){
+                case -5:phoneView="normal";break;
+                case -6:phoneView="background";break;
+                case -7:phoneView="dedicated";break;
+                case -8:phoneView="standby";break;
+                case -9:phoneView="locked";break;
+            }
+            if(!AllowsVoice){
+                phoneMic="off";
+                shortcut.Reset();
+                StopTalk();
+                return;
+            }
+            if(!config.voice){phoneMic="off";return;}
             if(status==-3||status==0){
                 phoneMic=status==-3?"muted":"off";
                 shortcut.Reset();
@@ -206,7 +223,7 @@ internal sealed class MonitorState : IDisposable {
     }
     public void Audio(int id,byte[] pcm){
         lock(gate){
-            if(id==0||talk!=id||!active||!config.voice)return;
+            if(id==0||talk!=id||!active||!AllowsVoice||!config.voice)return;
             try{if(output==null)output=new AudioSink(config.device);output.Push(pcm);}
             catch{StopTalk();shortcut.Reset();}
         }

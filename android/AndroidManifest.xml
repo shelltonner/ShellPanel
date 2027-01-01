@@ -1,11 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.shellpanel.monitor"
-    android:versionCode="2"
-    android:versionName="0.1.0-alpha.2">
+    android:versionCode="3"
+    android:versionName="0.1.0-alpha.3">
     <uses-sdk android:minSdkVersion="27" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Connected-device service is opt-in and never hosts audio or camera capture. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" android:maxSdkVersion="33" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -13,7 +19,9 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <application android:label="ShellPanel Open" android:icon="@drawable/mark" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
-        <activity android:name=".MonitorActivity" android:screenOrientation="sensorLandscape"
+        <service android:name=".PowerService" android:exported="false"
+            android:foregroundServiceType="connectedDevice" android:stopWithTask="true" />
+        <activity android:name=".MonitorActivity" android:launchMode="singleTop" android:screenOrientation="sensorLandscape"
             android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

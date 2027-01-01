@@ -8,8 +8,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("ShellPanel")]
 [assembly: AssemblyProduct("ShellPanel")]
-[assembly: AssemblyVersion("0.1.0.2")]
-[assembly: AssemblyInformationalVersion("0.1.0-alpha.2")]
+[assembly: AssemblyVersion("0.1.0.3")]
+[assembly: AssemblyInformationalVersion("0.1.0-alpha.3")]
 
 internal static class Program {
     internal static void Register(){
@@ -23,12 +23,37 @@ internal static class Program {
         try{Process.Start(new ProcessStartInfo(editor.Url){UseShellExecute=true});}
         catch{MessageBox.Show("请先设置默认浏览器，再从托盘打开编辑器。","ShellPanel");}
     }
-    [STAThread] static void Main(){
+    internal static bool InTray(string[] args){
+        return args.Length==1 && args[0]=="--tray";
+    }
+    static void AddLoginOption(ContextMenuStrip menu){
+        var item=new ToolStripMenuItem("登录后启动");
+        menu.Items.Add(item);
+        menu.Opening+=(o,e)=>{
+            try{
+                item.Checked=LoginStartup.Enabled();
+                item.Text="登录后启动";
+            }catch(Exception){
+                item.Checked=false;
+                item.Text="登录后启动（无法读取）";
+            }
+        };
+        item.Click+=(o,e)=>{
+            try{LoginStartup.Set(!item.Checked);}
+            catch(InvalidOperationException){
+                MessageBox.Show("同名启动项已由其他程序或其他安装路径使用，请检查当前账户的登录启动项。","ShellPanel");
+            }catch(Exception){
+                MessageBox.Show("无法更改登录启动项。请检查当前账户的权限，稍后重试。","ShellPanel");
+            }
+        };
+    }
+    [STAThread] static void Main(string[] args){
+        bool tray=InTray(args);
         Register();
         Application.EnableVisualStyles();
         bool first;
         using(var single=new Mutex(true,@"Local\ShellPanel.Open.Desktop",out first)){
-            if(!first){MessageBox.Show("ShellPanel 已在运行。双击系统托盘图标打开编辑器。","ShellPanel");return;}
+            if(!first){if(!tray)MessageBox.Show("ShellPanel 已在运行。双击系统托盘图标打开编辑器。","ShellPanel");return;}
             try{
                 using(var state=new MonitorState(true))
                 using(var link=new Link(state))
@@ -37,10 +62,11 @@ internal static class Program {
                 using(var icon=new NotifyIcon())
                 using(var refresh=new System.Windows.Forms.Timer()){
                     menu.Items.Add("打开预设编辑器",null,(o,e)=>Open(editor));
+                    AddLoginOption(menu);
                     menu.Items.Add("暂停连接并退出",null,(o,e)=>Application.Exit());
                     icon.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Application;
                     icon.ContextMenuStrip=menu;
-                    icon.Text="ShellPanel · 0.1.0-alpha.2";
+                    icon.Text="ShellPanel · 0.1.0-alpha.3";
                     icon.DoubleClick+=(o,e)=>Open(editor);icon.Visible=true;
                     int ticks=0;
                     refresh.Interval=500;refresh.Tick+=(o,e)=>{
@@ -48,11 +74,11 @@ internal static class Program {
                         if(++ticks%6==0)link.Refresh();
                     };
                     refresh.Start();
-                    Open(editor);
+                    if(!tray)Open(editor);
                     try{Application.Run();}finally{icon.Visible=false;}
                 }
             }catch(Exception){
-                MessageBox.Show("无法启动。请检查本机权限及本地配置目录。个人设置不会被自动重置。\n"+Store.Root,"ShellPanel");
+                if(!tray)MessageBox.Show("无法启动。请检查本机权限及本地配置目录。个人设置不会被自动重置。\n"+Store.Root,"ShellPanel");
             }
         }
     }

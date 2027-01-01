@@ -11,12 +11,13 @@
   <main id="display">
     <canvas id="phone" aria-label="电脑监控屏，左右滑动切换已保存的预设"></canvas>
     <button id="microphone" class="hotspot" aria-label="麦克风开关"></button>
-    <button id="clock" class="hotspot" aria-label="点按切换配色，长按五秒打开配对设置"></button>
+    <button id="clock" class="hotspot" aria-label="点按切换配色，长按五秒打开连接与显示"></button>
     <div id="hint" role="status" hidden></div>
     <section id="disconnected" role="status">
-      <button id="settings">配对设置</button>
+      <button id="settings">连接与显示</button>
       <h1>ShellPanel</h1>
       <p id="reason">等待电脑连接</p>
+      <p id="powerHint" hidden></p>
     </section>
   </main>
   <script src="panel.js"></script>

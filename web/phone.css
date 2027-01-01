@@ -50,6 +50,11 @@ button:focus-visible { outline: 2px solid #69e3ff }
 }
 h1 { color: #69e3ff; font: 500 5.2vmin monospace; margin: 0 }
 p { font-size: 3.5vmin; margin: 2vmin 0 0 }
+#powerHint {
+  font-size: 3vmin;
+  color: #889fb9;
+  font-variant-numeric: tabular-nums;
+}
 #settings {
   position: absolute;
   right: 2%;

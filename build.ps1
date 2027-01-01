@@ -62,7 +62,7 @@ if ($Target -ne 'Android'){
 }
 if ($Target -ne 'Windows'){
   if(!$BuildTools){$BuildTools=Join-Path $env:ANDROID_HOME 'build-tools\34.0.0'}
-  if(!$Platform){$Platform=Join-Path $env:ANDROID_HOME 'platforms\android-27\android.jar'}
+  if(!$Platform){$Platform=Join-Path $env:ANDROID_HOME 'platforms\android-35\android.jar'}
   $bt=(Resolve-Path -LiteralPath $BuildTools).ProviderPath
   $sdk=(Resolve-Path -LiteralPath $Platform).ProviderPath
   $bin=Join-Path $Jdk 'bin'
@@ -80,7 +80,9 @@ if ($Target -ne 'Windows'){
   Check-Tool
   & "$bin\java.exe" -cp "$bt\lib\d8.jar" com.android.tools.r8.D8 --min-api 27 --lib $sdk --output $work "$work\app.jar" $core
   Check-Tool
-  & "$bt\aapt.exe" package -f -M android\AndroidManifest.xml -I $sdk -S android\res -A $assets -F "$work\raw.apk"
+  & "$bt\aapt2.exe" compile --dir android\res -o "$work\res.zip"
+  Check-Tool
+  & "$bt\aapt2.exe" link -o "$work\raw.apk" -I $sdk --manifest android\AndroidManifest.xml -A $assets "$work\res.zip"
   Check-Tool
   Push-Location $work
   $prior=$env:SP_SIGN_PASSWORD

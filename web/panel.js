@@ -423,6 +423,8 @@
     var offline = document.getElementById('disconnected');
     var reason = document.getElementById('reason');
     var settings = document.getElementById('settings');
+    var powerHint = document.getElementById('powerHint');
+    var locked = false;
     var clockButton = document.getElementById('clock');
     var micButton = document.getElementById('microphone');
     var hint = document.getElementById('hint');
@@ -445,8 +447,9 @@
     }
 
     function showSettings() {
+      if (locked) return;
       if (window.Native && window.Native.settings) window.Native.settings();
-      else reason.textContent = '请在 Android 应用中打开配对设置';
+      else reason.textContent = '请在 Android 应用中打开「连接与显示」';
     }
 
     function paint() {
@@ -469,6 +472,22 @@
       clearTimeout(longPress);
       pressed = null;
     }
+
+    window.powerState = function (mode, seconds) {
+      if (mode !== 'normal' && mode !== 'dedicated' && mode !== 'locked') return;
+      locked = mode === 'locked';
+      settings.hidden = clockButton.hidden = micButton.hidden = locked;
+      if (locked) {
+        cancel();
+        hint.hidden = true;
+      }
+      // This line belongs to the waiting screen. System timeout starts after keep-awake clears.
+      powerHint.hidden = false;
+      if (locked) powerHint.textContent = '已锁屏 · 解锁后可操作';
+      else if (mode === 'normal') powerHint.textContent = '普通模式 · 前台常亮';
+      else powerHint.textContent = '专用副屏 · ' + (seconds > 0
+        ? '约 ' + seconds + ' 秒后取消常亮' : '已取消常亮，按系统设置息屏');
+    };
 
     function disconnect() {
       if (!frame) return;
@@ -495,9 +514,9 @@
       frame = next;
       offline.hidden = true;
       paint();
-      if (first) {
-        notice((names.length > 1 ? '左右滑动切换预设　·　' : '')+'长按时间 5 秒打开设置');
-      } else if (frame.mic !== lastMessage && frame.mic === 'muted') {
+      if (first && !locked) {
+        notice((names.length > 1 ? '左右滑动切换预设　·　' : '')+'长按时间 5 秒打开「连接与显示」');
+      } else if (!locked && frame.mic !== lastMessage && frame.mic === 'muted') {
         notice('麦克风已静音');
       }
       lastMessage = frame.mic;
@@ -506,7 +525,7 @@
     settings.addEventListener('click',showSettings);
     display.addEventListener('contextmenu',function (event) { event.preventDefault(); });
     display.addEventListener('pointerdown',function (event) {
-      if (!frame || !event.isPrimary || event.button !== 0) {
+      if (locked || !frame || !event.isPrimary || event.button !== 0) {
         cancel();
         return;
       }
@@ -540,7 +559,7 @@
     });
 
     function activate(target) {
-      if (!frame) return;
+      if (locked || !frame) return;
       if (target === clockButton) {
         theme = 1-theme;
         remember('theme',String(theme));

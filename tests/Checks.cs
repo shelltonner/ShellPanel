@@ -17,7 +17,7 @@ internal static class Checks {
     static void Invalid(Action action){try{action();}catch(ArgumentException){count++;return;}throw new Exception("Expected rejection");}
     const BindingFlags Private=BindingFlags.NonPublic|BindingFlags.Instance;
     static FieldInfo Field(string name){return typeof(Link).GetField(name,Private);}
-    static string Exchange(Link link,string command,bool frame,bool revoke){
+    static string Exchange(Link link,string command,bool frame,bool revoke,MonitorState state=null,bool badStatus=false){
         var test=new TcpListener(IPAddress.Loopback,0);test.Start();
         var accepted=new ManualResetEvent(false);
         ThreadPool.QueueUserWorkItem(_=>{
@@ -38,9 +38,29 @@ internal static class Checks {
                 if(frame){
                     string json=input.ReadLine();
                     Check(json.Contains("\"presets\"")&&json.Contains("\"talk\":0")&&!json.Contains("TOTHER"),"frame data minimization");
+                    Check(json.Contains("\"displayStatus\":true")&&!json.Contains("\"phoneView\""),"report support, keep editor state private");
+                    if(state!=null){
+                        Check(state.State(link).Contains("\"phoneView\":\"\""),"authenticated legacy client has no display report");
+                        if(badStatus){
+                            byte[] invalid=BitConverter.GetBytes(IPAddress.HostToNetworkOrder(-10));
+                            tls.Write(invalid,0,invalid.Length);
+                            Check(SpinWait.SpinUntil(()=>!((TcpClient)Field("current").GetValue(link)).Connected,2300),
+                                "unknown status closes the transport");
+                            return response;
+                        }
+                    }
                     foreach(int ack in new[]{0,-2,-3,-4}) {
                         byte[] bytesAck=BitConverter.GetBytes(IPAddress.HostToNetworkOrder(ack));
                         tls.Write(bytesAck,0,bytesAck.Length);
+                    }
+                    if(state!=null){
+                        foreach(var display in new Dictionary<int,string>{{-5,"normal"},{-6,"background"},{-7,"dedicated"},{-8,"standby"},{-9,"locked"}}){
+                            byte[] report=BitConverter.GetBytes(IPAddress.HostToNetworkOrder(display.Key));
+                            tls.Write(report,0,report.Length);
+                            Check(SpinWait.SpinUntil(()=>state.State(link).Contains("\"phoneView\":\""+display.Value+"\""),2000),
+                                  "authenticated view "+display.Value);
+                            Check(link.Connected&&state.State(link).Contains("\"connected\":true"),"report retains connection");
+                        }
                     }
                     if(revoke){
                         tls.Write(new byte[]{255,255,255,255},0,4);
@@ -138,10 +158,58 @@ internal static class Checks {
         Check(state.Frame().Contains("\"talk\":0"),"mute stops and requires a fresh press");
         state.SetConnection(false);config.voice=false;
     }
+    static void LoginChecks(){
+        Check(Program.InTray(new[]{"--tray"})&&!Program.InTray(new string[0])&&
+            !Program.InTray(new[]{"--tray","unexpected"})&&!Program.InTray(new[]{"tray"}),"exact startup option");
+        string app=@"C:\User Space\显示器\ShellPanel.exe";
+        string command=LoginStartup.Command(app);
+        Check(command=="\""+app+"\" --tray","quote the entire path for tray startup");
+        Check(!LoginStartup.Owned(null,command),"default off");
+        Check(LoginStartup.Owned(command,command)&&LoginStartup.Owned(command.ToUpperInvariant(),command),"current installation owns its command");
+        foreach(object value in new object[]{@"C:\Other\ShellPanel.exe --tray",command+" --extra",
+                "\""+app+"\"", "", 42, new byte[]{1,2}}){
+            bool rejected=false;
+            try{LoginStartup.Owned(value,command);}catch(InvalidOperationException){rejected=true;}
+            Check(rejected,"foreign value preserved");
+        }
+        Invalid(()=>LoginStartup.Command("relative.exe"));
+        Invalid(()=>LoginStartup.Command(app+"\" --other"));
+    }
+
+    static void VerifyView(MonitorState state){
+        var cfg=(Settings)typeof(MonitorState).GetField("config",Private).GetValue(state);
+        cfg.voice=true;
+        Func<Keys,bool> release=k=>false, held=k=>k==Keys.F8;
+        state.SetConnection(true);
+        state.PhoneStatus(-2);
+        state.SampleShortcut(release);state.SampleShortcut(held);
+        Check(state.Frame().Contains("\"mic\":\"live\""),"older phone supports voice without display reports");
+        state.PhoneStatus(-5);
+        Check(state.Frame().Contains("\"mic\":\"live\""),"repeated foreground report preserves active speech");
+        foreach(int dim in new[]{-6,-8,-9}){
+            state.PhoneStatus(dim);
+            Check(state.Frame().Contains("\"talk\":0"),"inactive display stops speech "+dim);
+            state.PhoneStatus(-2);state.PhoneStatus(-4);
+            state.SampleShortcut(release);state.SampleShortcut(held);
+            Check(state.Frame().Contains("\"talk\":0"),"late acknowledgements blocked "+dim);
+            state.PhoneStatus(-7);
+            state.SampleShortcut(release);state.SampleShortcut(held);
+            Check(state.Frame().Contains("\"talk\":0"),"visible display requires a new ready ack");
+            state.PhoneStatus(-2);state.SampleShortcut(held);
+            Check(state.Frame().Contains("\"talk\":0"),"held shortcut cannot re-arm");
+            state.SampleShortcut(release);state.PhoneStatus(-7);state.SampleShortcut(held);
+            Check(state.Frame().Contains("\"mic\":\"live\""),"fresh press after explicit ready");
+        }
+        state.PhoneStatus(-9);state.SetConnection(false);state.PhoneStatus(-6);
+        state.SetConnection(true);state.PhoneStatus(-2);state.SampleShortcut(release);state.SampleShortcut(held);
+        Check(state.Frame().Contains("\"mic\":\"live\""),"legacy reconnect clears prior lock state");
+        state.SetConnection(false);cfg.voice=false;
+    }
     static void Run(string[] args){
         if(args.Length!=1||Directory.Exists(args[0]))throw new Exception("Test needs a new disposable profile");
         Store.Root=args[0];Program.Register();
         ShortcutChecks();
+        LoginChecks();
         var data=Sensors.Parse("<id>TCPU</id><label>CPU</label><value>62,5</value>"+
           "<id>TGPU2</id><value>54</value><id>SGPU2UTI</id><value>30</value>"+
           "<id>TDIMMTS3</id><value>51</value><id>SNIC5ULRATE</id><value>2048</value>"+
@@ -168,6 +236,7 @@ internal static class Checks {
             Check(state.Frame().Contains("日常")&&state.Frame().Contains("游戏")&&state.Frame().Contains("散热"),"starter presets");
             Check(!state.Frame().Contains("模拟专用页"),"draft isolated");
             VerifyCapture(editor,state);
+            VerifyView(state);
             draft.hotkey="Ctrl+Alt+Delete";
             Call(editor,"/api/save",400,Store.Json(draft));
             draft.hotkey="Ctrl+Shift+V";
@@ -194,7 +263,9 @@ internal static class Checks {
             Check(result.StartsWith("OK ")&&result.Length==67,"paired");
             Check(Exchange(link,"PAIR "+code,false,false)=="ERR","one-time only");
             string auth="AUTH "+result.Substring(3);
-            Check(Exchange(link,auth,true,true)=="OK","reconnect");
+            Check(Exchange(link,auth,true,false,state,true)=="OK"&&link.Paired,"unknown code keeps pairing");
+            Check(Exchange(link,auth,true,true,state)=="OK","reconnect");
+            Check(state.State(link).Contains("\"phoneView\":\"\"")&&!link.Connected,"revoke resets display");
             Check(Exchange(link,auth,false,false)=="ERR","revoked");
             state.Sample(new List<Sensor>());
             Check(state.Frame().Contains("\"online\":false"),"disconnect clears readings");

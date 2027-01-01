@@ -330,6 +330,18 @@
     });
   };
 
+  const phoneLabels = new Map([
+    ['normal', '普通模式 · 前台'],
+    ['dedicated', '专用副屏 · 前台'],
+    ['background', '普通模式 · 后台已停麦'],
+    ['standby', '专用副屏 · 息屏待机'],
+    ['locked', '锁屏只读']
+  ]);
+  function connectedPhone() {
+    const mode = phoneLabels.get(live.phoneView);
+    return mode ? '手机已连接 · ' + mode : '手机已连接';
+  }
+
   function statusLine() {
     $('sourceDot').className = 'dot' + (demo ? ' sim' : live.online && !disconnected ? ' on' : '');
     $('sourceLabel').textContent = demo ? '模拟读数 · 查看 AIDA64 设置'
@@ -337,7 +349,7 @@
     $('pairLabel').textContent = live.paired ? '管理手机' : '配对手机';
     $('sync').textContent = demo ? '离线演示 · 仅保留本次修改'
       : disconnected ? '正在重新连接电脑端…'
-      : live.connected ? '手机已连接' : live.paired ? '手机离线，重连后自动同步' : '尚未配对手机';
+      : live.connected ? connectedPhone() : live.paired ? '手机离线，重连后自动同步' : '尚未配对手机';
     $('openPair').disabled = disconnected;
     $('openVoice').disabled = disconnected;
   }
@@ -383,6 +395,7 @@
     } else $('loading').textContent = '正在尝试重新连接…';
     if (sheet.open && !$('pairBox').hidden) {
       cancelOffer();
+      $('pairHint').textContent = '正在重新连接电脑端…';
       modalError('连接已断开。请关闭窗口，连接恢复后重新配对。');
       $('pairAction').disabled = true;
     }
@@ -637,7 +650,8 @@
   sheet.addEventListener('cancel', event => {
     if (capture) { event.preventDefault(); stopCapture('已取消录入，保留原快捷键。'); }
   });
-  sheet.addEventListener('close', () => stopCapture());
+  // A previous dialog's queued close can arrive after the user opens a new one.
+  sheet.addEventListener('close', () => { if (!sheet.open) stopCapture(); });
 
   function updateVoiceDevices() {
     const devices = $('device');
@@ -736,8 +750,9 @@
     }
     $('network').hidden = demo || paired || !live.addresses.length;
     addresses.disabled = pairBusy || cancelBusy || !!expiry;
+    $('displayHelp').hidden = !paired || demo || (live.connected && !phoneLabels.has(live.phoneView));
     $('pairHint').textContent = demo ? '离线演示只有模拟数据。请启动电脑端 ShellPanel，在同一局域网用手机端扫码。'
-      : paired ? (live.connected ? '手机已连接。' : '手机已配对，正在等待连接。') + '更换手机时，先解除配对。'
+      : paired ? (live.connected ? connectedPhone() + '。' : '手机已配对，正在等待连接。') + '更换手机时，先解除配对。'
       : !live.addresses.length ? '没有找到可用的局域网地址，请检查电脑的网络连接。'
       : '手机和电脑连接同一局域网。选择手机能访问的电脑地址，然后用 ShellPanel 手机端扫码。';
     $('pairAction').textContent = paired ? '解除配对' : expiry ? '取消配对码' : '生成配对码';

@@ -13,7 +13,7 @@ Confirm-ExitCode
 Confirm-ExitCode
 $bin=Join-Path $Jdk 'bin'
 $core=(Resolve-Path build\deps\zxing.jar).ProviderPath
-& "$bin\javac.exe" -encoding UTF-8 -Xlint:-options --release 8 -cp $core -d $work android\Peer.java android\TalkGate.java android\LineReader.java android\LocalAssets.java tests\AndroidPolicyTest.java tests\Decode.java
+& "$bin\javac.exe" -encoding UTF-8 -Xlint:-options --release 8 -cp $core -d $work android\Peer.java android\TalkGate.java android\PowerPolicy.java android\LineReader.java android\LocalAssets.java tests\AndroidPolicyTest.java tests\Decode.java
 Confirm-ExitCode
 & "$bin\java.exe" -cp "$work;$core" io.shellpanel.monitor.AndroidPolicyTest
 Confirm-ExitCode

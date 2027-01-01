@@ -212,7 +212,12 @@ async function exerciseHotkeys({ui, send, load}) {
   });
   assert.equal(await ui($ => $('sheet').open), true, 'block the system close shortcut');
   assert.equal(await ui($ => $('dirty').hidden), true);
-  await ui($ => $('voiceBox').querySelector('[data-close]').click());
+  // Wait for the dialog's queued close before simulating the next interaction.
+  await ui($ => {
+    $('sheet').addEventListener('close', () => { window.voiceClosed = true; }, {once:true});
+    $('voiceBox').querySelector('[data-close]').click();
+  });
+  await until(() => ui(() => window.voiceClosed), 'voice close event');
   assert.equal(await ui($ => $('dirty').hidden), true, 'cancel restores original settings');
   await ui($ => $('openVoice').click());
   assert.equal(await current(), 'F8');
@@ -345,8 +350,32 @@ async function exercise({ui, load, send}) {
   await until(() => ui($ => !$('code').hidden), 'active offer');
   state.paired = state.connected = true;
   await until(() => ui($ => !$('sheet').open && $('code').hidden && !$('qrImage').hasAttribute('src')), 'clear QR');
-  await ui($ => { $('openPair').click(); $('pairAction').click(); $('confirmAction').click(); });
+  const sync = () => ui($ => $('sync').textContent);
+  assert.equal(await sync(), '手机已连接', 'a previous client does not report a display mode');
+  await ui($ => $('openPair').click());
+  assert(await ui($ => $('displayHelp').hidden), 'older clients have no mode selector');
+  for (const [mode, label] of [
+    ['normal','普通模式 · 前台'], ['dedicated','专用副屏 · 前台'], ['background','普通模式 · 后台已停麦'],
+    ['standby','专用副屏 · 息屏待机'], ['locked','锁屏只读'], ['toString',''], ['','']
+  ]) {
+    state.phoneView = mode;
+    const expected = '手机已连接' + (label ? ' · ' + label : '');
+    await until(async () => await sync() === expected &&
+      (await ui($ => $('pairHint').textContent)).startsWith(expected + '。'), 'phone status ' + mode);
+    assert.equal(await ui($ => $('displayHelp').hidden), !label);
+    if (mode === 'dedicated') {
+      assert(await ui($ => $('displayHelp').textContent.includes('登录后启动') &&
+        $('displayHelp').textContent.includes('连接与显示')));
+    }
+  }
+  state.phoneView = 'locked';
+  state.connected = false;
+  await until(async () => (await sync()).includes('手机离线') &&
+    (await ui($ => $('pairHint').textContent)).includes('正在等待连接'), 'ignore stale view');
+  await ui($ => { $('pairAction').click(); $('confirmAction').click(); });
   await until(() => totals.revoke === 1 && !state.paired, 'unlink');
+  await until(async () => await sync() === '尚未配对手机', 'clear phone state after unlink');
+  console.log('Phone foreground, background, standby, lock and legacy connection labels passed.');
 
   stale = true;
   await ui($ => {

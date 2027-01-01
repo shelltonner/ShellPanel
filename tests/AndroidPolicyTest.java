@@ -126,11 +126,104 @@ public final class AndroidPolicyTest {
         check(mic.update(25, true) == 0);
     }
 
+    private static void verifyPowerPolicy() {
+        PowerPolicy policy = new PowerPolicy();
+        // An unconnected display can sleep, even if its first connection failed.
+        policy.disconnected(0L);
+        check(policy.seconds(0L) == 0);
+        check(!policy.keepOn(true, true, 0L));
+        check(policy.mayWatch(true, true, false, false, 0L));
+        check(policy.keepOn(false, true, 0L));
+        check(policy.keepOn(false, false, 0L));
+
+        // Test elapsedRealtime starting at zero and well past the 32-bit boundary.
+        for (long start : new long[]{0L, 5_000_000_000L}) {
+            policy.connected();
+            check(policy.seconds(start) == 0);
+            check(policy.keepOn(true, true, start));
+            check(!policy.keepOn(true, false, start));
+            check(!policy.mayWatch(true, true, false, false, start));
+
+            policy.disconnected(start);
+            check(policy.seconds(start) == 30);
+            check(policy.seconds(start + 999) == 30);
+            check(policy.seconds(start + 1000) == 29);
+            policy.disconnected(start + 1600);
+            check(policy.seconds(start + 1600) == 29);
+            check(policy.seconds(start + 29999) == 1);
+            check(policy.keepOn(true, true, start + 29999));
+            check(!policy.keepOn(true, false, start + 29999));
+            check(!policy.mayWatch(true, true, false, false, start + 29999));
+
+            policy.disconnected(start + 30000);
+            check(policy.seconds(start + 30000) == 0);
+            check(!policy.keepOn(true, true, start + 30000));
+            check(policy.keepOn(false, true, start + 30000));
+            check(policy.mayWatch(true, true, false, false, start + 30000));
+            check(policy.seconds(start + 60000) == 0);
+
+            // A successful reconnect cancels the old deadline and gives a fresh grace period.
+            policy.connected();
+            policy.disconnected(start + 60000);
+            check(policy.seconds(start + 65000) == 25);
+            policy.connected();
+            check(policy.seconds(start + 65000) == 0);
+            check(policy.keepOn(true, true, start + 90000));
+            policy.disconnected(start + 90000);
+            check(policy.seconds(start + 90000) == 30);
+            policy.reset();
+            check(policy.seconds(start + 90001) == 0);
+            check(!policy.keepOn(true, true, start + 90001));
+            policy.connected();
+            policy.reset();
+            policy.disconnected(start + 91000);
+            check(policy.seconds(start + 91000) == 0);
+        }
+
+        // Exercise every combination of the background and screen-wake gates.
+        for (int flags = 0; flags < 64; flags++) {
+            boolean dedicated = (flags & 1) != 0;
+            boolean display = (flags & 2) != 0;
+            boolean paused = (flags & 4) != 0;
+            boolean interactive = (flags & 8) != 0;
+            boolean locked = (flags & 16) != 0;
+            boolean connected = (flags & 32) != 0;
+            boolean retain = !dedicated && display && !paused && interactive && !locked && connected;
+            check(PowerPolicy.retainNormal(dedicated, display, paused, interactive, locked, connected) == retain);
+        }
+        for (int flags = 0; flags < 16; flags++) {
+            boolean dedicated = (flags & 1) != 0;
+            boolean display = (flags & 2) != 0;
+            boolean paused = (flags & 4) != 0;
+            boolean userLeft = (flags & 8) != 0;
+            boolean watch = dedicated && display && !paused && !userLeft;
+            check(policy.mayWatch(dedicated, display, paused, userLeft, 42L) == watch);
+        }
+        for (int flags = 0; flags < 16; flags++) {
+            boolean armed = (flags & 1) != 0;
+            boolean interactive = (flags & 2) != 0;
+            boolean authenticated = (flags & 4) != 0;
+            boolean userLeft = (flags & 8) != 0;
+            boolean wake = armed && !interactive && authenticated && !userLeft;
+            check(PowerPolicy.mayWake(armed, interactive, authenticated, userLeft) == wake);
+        }
+
+        check(PowerPolicy.report(false, true, false) == -5);
+        check(PowerPolicy.report(false, false, false) == -6);
+        check(PowerPolicy.report(true, true, false) == -7);
+        check(PowerPolicy.report(true, false, false) == -8);
+        check(PowerPolicy.report(false, true, true) == -9);
+        check(PowerPolicy.report(true, true, true) == -9);
+        check(PowerPolicy.report(false, false, true) == -6);
+        check(PowerPolicy.report(true, false, true) == -8);
+    }
+
     public static void main(String[] args) throws Exception {
         verifyAddress();
         verifyMessages();
         verifyAssets();
         verifyPushToTalk();
+        verifyPowerPolicy();
         System.out.println("Android policy checks passed: " + checks);
     }
 }

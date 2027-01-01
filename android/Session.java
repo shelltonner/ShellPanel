@@ -17,7 +17,7 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
 import org.json.JSONObject;
 
-/** A foreground session owns one socket and its recording lifetime. */
+/** One paired connection. Only explicit foreground interaction can enable audio. */
 final class Session extends Thread implements Microphone.Output {
     interface Listener {
         boolean paired(Session session, String saved);
@@ -33,6 +33,7 @@ final class Session extends Thread implements Microphone.Output {
     private final Microphone mic = new Microphone(this);
     private final Socket socket = new Socket();
     private final Object writer = new Object();
+    private volatile int display = -5;
     private volatile boolean stopped;
     private volatile boolean authenticated;
     private volatile boolean available;
@@ -117,6 +118,9 @@ final class Session extends Thread implements Microphone.Output {
                 available = "ready".equals(state) || "live".equals(state);
                 if (!available) state = "off";
                 int talk = frame.optInt("talk", -1);
+                int view = display;
+                if (frame.optBoolean("displayStatus", false)) send(view, null);
+                if (!canTalk(view)) mic.disable();
                 String actual = mic.update(talk, state);
                 if ("off".equals(actual) && !"off".equals(state)) actual = "muted";
                 // Only report capture after the audio device has actually started.
@@ -142,7 +146,7 @@ final class Session extends Thread implements Microphone.Output {
 
     private void send(int key, byte[] pcm) throws IOException {
         synchronized (writer) {
-            if (stopped || revoking || (pcm != null && !mic.active(key))) return;
+            if (stopped || revoking || (pcm != null && (!canTalk(display) || !mic.active(key)))) return;
             stream.writeInt(key);
             if (pcm != null) stream.write(pcm);
             stream.flush();
@@ -157,8 +161,17 @@ final class Session extends Thread implements Microphone.Output {
         listener.microphoneError(this);
     }
 
+    private static boolean canTalk(int view) {
+        return view == -5 || view == -7;
+    }
+
+    void setDisplay(int view) {
+        display = view;
+        if (!canTalk(view)) mute();
+    }
+
     boolean hasAudio() {
-        return authenticated && !stopped && !revoking && available;
+        return authenticated && !stopped && !revoking && canTalk(display) && available;
     }
 
     boolean toggle() {
