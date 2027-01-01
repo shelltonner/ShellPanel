@@ -18,12 +18,11 @@ const live=process.env.SP_TEST_URI;
     if(!live){
       assert.equal(await page.locator('#pages button').allTextContents().then(items=>items.join('')), '123');
       await page.screenshot({path:'review-output/editor.png',fullPage:true});
-      await page.click('#viewSaved');
-      await page.waitForFunction(()=>document.querySelector('#savedPanel').getBoundingClientRect().width>0);
-      await page.locator('#savedPanel').screenshot({path:'review-output/display.png'});
-      await page.click('#next');
-      await page.locator('#savedPanel').screenshot({path:'review-output/games.png'});
-      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('#viewSaved, #pageCount, #savedPanel').count(), 0);
+      await page.locator('#panel').screenshot({path:'review-output/display.png'});
+      await page.click('#pages button:nth-child(2)');
+      await page.locator('#panel').screenshot({path:'review-output/games.png'});
+      await page.click('#pages button:first-child');
       await page.click('#openVoice');
       await page.selectOption('#hotkey','V');
       await page.click('#hotkeyMods [data-mod="Ctrl"]');

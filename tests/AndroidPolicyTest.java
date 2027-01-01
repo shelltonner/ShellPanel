@@ -128,16 +128,16 @@ public final class AndroidPolicyTest {
 
     private static void verifyPowerPolicy() {
         PowerPolicy policy = new PowerPolicy();
-        check(!policy.keepOn(true, true));
-        check(policy.keepOn(false, true));
-        check(policy.keepOn(false, false));
+        check(!policy.keepOn(true, true, 0));
+        check(policy.keepOn(false, true, 0));
+        check(policy.keepOn(false, false, 0));
         for (int n = 0; n < 3; n++) {
             policy.connected();
-            check(policy.keepOn(true, true));
-            check(!policy.keepOn(true, false));
+            check(policy.keepOn(true, true, 0));
+            check(!policy.keepOn(true, false, 0));
             check(!policy.mayWatch(true, true, false, false));
             policy.reset();
-            check(!policy.keepOn(true, true)); // no extra off-delay
+            check(!policy.keepOn(true, true, 0)); // no extra off-delay
             check(policy.mayWatch(true, true, false, false));
         }
         for (int mask = 0; mask < 16; mask++) {
@@ -145,6 +145,38 @@ public final class AndroidPolicyTest {
             check(PowerPolicy.preview(a,b,c,d) == (a && b && c && !d));
             check(PowerPolicy.needCpu(a,b,c,d) == (a && b && (c || d)));
         }
+        policy.powerChanged(true, false, 10);
+        check(!policy.keepOn(true, true, 11));
+        policy.powerChanged(true, true, 100);
+        check(policy.keepOn(true, true, 90099));
+        check(!policy.keepOn(true, true, 90100));
+        check(!policy.keepOn(true, false, 120));
+        policy.powerChanged(false, true, 200);
+        check(!policy.keepOn(true, true, 200));
+        policy.powerChanged(true, true, 400);
+        policy.connected();
+        policy.powerChanged(false, true, 500);
+        check(policy.keepOn(true, true, 500));
+        policy.powerChanged(true, true, 600);
+        policy.reset();
+        check(!policy.keepOn(true, true, 601));
+        policy.powerChanged(true, true, 700);
+        policy.connected();
+        policy.reset();
+        check(!policy.keepOn(true, true, 701));
+        policy.powerChanged(true, true, 800);
+        policy.cancelStartup();
+        check(!policy.keepOn(true, true, 801));
+        for (int mask=0; mask<32; mask++) {
+            check(PowerPolicy.mayDismiss((mask&1)!=0, (mask&2)!=0, (mask&4)!=0,
+                    (mask&8)!=0, (mask&16)!=0) == (mask==23));
+        }
+        int[] schedule = {0,650,1750,3750,-1};
+        for (int i=0; i<schedule.length; i++) check(PowerPolicy.dismissDelay(i)==schedule[i]);
+        check(PowerPolicy.desktopVersion("0.1.0-alpha.6").equals("0.1.0-alpha.6"));
+        check(PowerPolicy.desktopVersion("2.0.1").equals("2.0.1"));
+        for (String input : Arrays.asList(null, "", "undefined", "version", "2.0.1\n123", "2.0.1-<alert>"))
+            check(PowerPolicy.desktopVersion(input).isEmpty());
         // A user woke the screen before the first frame. Still show the opted-in preview.
         check(PowerPolicy.preview(true,true,true,false) && !PowerPolicy.mayWake(true,true,true,false));
         check(!PowerPolicy.preview(true,false,true,false) && PowerPolicy.mayWake(true,false,true,false));

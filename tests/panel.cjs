@@ -43,6 +43,11 @@ async function checkPhone(page) {
   await power('dedicated',30);
   assert.match(await powerHint.textContent(),/按系统设置息屏/);
   assert.doesNotMatch(await powerHint.textContent(),/秒后|30/);
+  await power('dedicated',true);
+  assert.match(await powerHint.textContent(), /等待电脑启动/);
+  await power('locked',true);
+  assert.match(await powerHint.textContent(), /已锁屏.*等待电脑启动/);
+  assert(await settings.isHidden());
   await power('dedicated',0);
   assert.match(await powerHint.textContent(),/按系统设置息屏/);
   await power('locked');
@@ -287,13 +292,21 @@ async function checkAudioAndPalettes(page) {
     const panel = ShellPanel.create(canvas);
     const ctx = canvas.getContext('2d');
     const words = [], bars = [], palette = [], patterns = [], inks = [];
+    const guides = [], curves = [], flat = [], borders = [];
+    const rounded = ctx.roundRect.bind(ctx);
+    const red = [];
+    ctx.roundRect = (...args) => { borders.push(args); rounded(...args); };
     const text = ctx.fillText.bind(ctx), line = ctx.lineTo.bind(ctx), stroke = ctx.stroke.bind(ctx);
     ctx.fillText = (...args) => { words.push(args[0]); inks.push(ctx.fillStyle); text(...args); };
     ctx.lineTo = (x,y) => {
       if (x >= 50 && x <= 327 && ctx.getTransform().e === 1080 && y > 0) bars.push(y);
+      if (ctx.getTransform().e === 1080 && x === 327 && y === 0) flat.push(x);
       line(x,y);
     };
     ctx.stroke = () => {
+      if (ctx.strokeStyle === '#ff3333') red.push(ctx.strokeStyle);
+      if (ctx.lineWidth === 2.5) guides.push(ctx.getLineDash());
+      if (ctx.lineWidth === 3.5 && ctx.getTransform().e !== 1080) curves.push(ctx.strokeStyle);
       inks.push(ctx.strokeStyle);
       if (ctx.lineWidth === 3.5) patterns.push(ctx.getLineDash());
       stroke();
@@ -302,10 +315,10 @@ async function checkAudioAndPalettes(page) {
     const data = [{id:'A',label:'CPU',unit:'%',value:55},{id:'B',label:'风扇',unit:'%',value:42}];
     let at = Date.now();
     async function sample(mic,level,theme=0,sensors=data) {
-      words.length = bars.length = patterns.length = 0;
+      words.length = bars.length = patterns.length = guides.length = curves.length = flat.length = 0;
       panel.update(preset,sensors,{mic,level,at:at+=500,online:true,theme});
       await new Promise(resolve=>requestAnimationFrame(resolve));
-      return {words:words.slice(),bars:bars.slice(),patterns:patterns.slice()};
+      return {words:words.slice(),bars:bars.slice(),patterns:patterns.slice(),guides:guides.slice(),curves:curves.slice(),flat:flat.slice()};
     }
     const off = await sample('off');
     const missing = await sample('disconnected');
@@ -322,7 +335,11 @@ async function checkAudioAndPalettes(page) {
     const mono = await sample('off',0,2);
     for(let i=0;i<5;i++){
       inks.length = 0;
-      await sample('ready',0,i);
+      const standby = await sample('ready',0,i);
+      if (standby.flat.length !== 1 || standby.bars.length) throw Error('standby level must be flat');
+      await sample('muted',0,i);
+      await sample('live',0.25,i);
+      await sample('disconnected',0,i);
       palette.push(inks.join());
       if (i===2) {
         // Chrome may use RGB subpixel antialiasing on opaque canvases.
@@ -331,6 +348,11 @@ async function checkAudioAndPalettes(page) {
           if (!/^#([0-9a-f]{2})\1\1$/i.test(ink)) throw Error('chromatic ink in monochrome mode: '+ink);
         }
       }
+    }
+    for (let i=0; i<10; i++) {
+      panel.select(i);
+      await sample('off',0,2);
+      if (borders.length !== i+1 || red.length !== i+1) throw Error('missing selection '+i);
     }
     panel.destroy();
     return {off,missing,muted,ready,live,quiet,legacy,mono,palette};
@@ -345,7 +367,9 @@ async function checkAudioAndPalettes(page) {
   assert(!result.quiet.bars.length);
   assert(result.ready.words.includes('42%'));
   assert(!result.legacy.words.some(t=>/RPM|1600/.test(t)));
-  assert(result.mono.patterns.some(pattern=>pattern.length>0));
+  assert(result.mono.patterns.length >= 2 && result.mono.patterns.every(pattern=>pattern.length===0));
+  assert.deepEqual(result.mono.curves,['#ffffff','#b5b5b5']);
+  assert(result.mono.guides.some(pattern=>pattern.join() === '11,9'));
   assert.equal(new Set(result.palette).size,5);
 }
 

@@ -332,10 +332,16 @@ async function exercise({ui, load, send}) {
         $('micStatus').closest('header') === null || getComputedStyle($('panel').parentNode).borderTopWidth !== '2px') {
       throw Error('status header or display border');
     }
+    if ($('pages').closest('.heading') !== $('saveAll').closest('.heading') ||
+        getComputedStyle($('panel').parentNode).borderTopColor !== 'rgb(255, 201, 53)' ||
+        getComputedStyle(document.querySelector('.inspector')).backgroundColor !== 'rgb(0, 0, 0)') {
+      throw Error('preset toolbar and phone frame');
+    }
     for (let i = 0; i < 10; i++) {
       const cell = i < 4 ? $('readouts').children[i] : $('charts').children[i - 4];
       cell.click();
-      if (cell.getAttribute('aria-pressed') !== 'true' || $('secondBox').hidden !== (i < 4)) {
+      if (cell.getAttribute('aria-pressed') !== 'true' || $('secondBox').hidden !== (i < 4) ||
+          getComputedStyle(cell).borderTopColor !== 'rgb(255, 51, 51)') {
         throw Error('incorrect limits at slot ' + i);
       }
     }
@@ -351,13 +357,10 @@ async function exercise({ui, load, send}) {
     if (!$('saveAll').disabled || !$('second').value) throw Error('reset slot');
     $('create').click();
     if ($('sheet').open || $('pages').lastChild.textContent !== '4') throw Error('one-click copy');
-    $('viewSaved').click();
-    if (!$('savedName').textContent.endsWith(' / 3')) throw Error('draft escaped');
-    $('sheet').close();
+    if ($('viewSaved') || $('savedPanel') || $('pageCount')) throw Error('duplicate preview controls');
+    if ($('saveAll').disabled || $('dirty').hidden) throw Error('copy should be a draft');
     $('saveAll').click();
-    $('viewSaved').click();
-    if (!$('savedName').textContent.endsWith('4 / 4')) throw Error('saved copy missing');
-    $('sheet').close();
+    if (!$('saveAll').disabled || !$('dirty').hidden) throw Error('saved copy still dirty');
     $('remove').click();
     $('confirmAction').click();
     if ($('pages').children.length !== 3) throw Error('delete');
@@ -393,7 +396,7 @@ async function exercise({ui, load, send}) {
       if ($('first').selectedOptions[0].text.includes('显示别名')) throw Error('alias rollback');
     }
   });
-  console.log('Offline editor, responsive layout, preset drafts and phone view passed.');
+  console.log('Offline editor, responsive layout, preset drafts and panel editing passed.');
 
   await load('http://127.0.0.1:' + fixture.address().port + '/#fixture');
   await ui($ => {
@@ -472,7 +475,7 @@ async function exercise({ui, load, send}) {
       (await ui($ => $('pairHint').textContent)).startsWith(expected + '。'), 'phone status ' + mode);
     assert.equal(await ui($ => $('displayHelp').hidden), !label);
     if (mode === 'dedicated') {
-      assert(await ui($ => $('displayHelp').textContent.includes('随 Windows 登录自动启动') &&
+      assert(await ui($ => $('displayHelp').textContent.includes('开机自启') &&
         $('displayHelp').textContent.includes('连接与显示')));
     }
   }

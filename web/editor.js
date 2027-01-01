@@ -6,7 +6,7 @@
   const demo = location.protocol === 'file:';
   const token = location.hash.slice(1);
   const sheet = $('sheet');
-  const boxes = ['sensorForm', 'guideBox', 'supportBox', 'confirmBox', 'pairBox', 'voiceBox', 'sourceBox', 'phoneBox'];
+  const boxes = ['sensorForm', 'guideBox', 'supportBox', 'confirmBox', 'pairBox', 'voiceBox', 'sourceBox'];
   const fields = ['presets', 'revision', 'voice', 'hotkey', 'device', 'aliases', 'fanMax'];
 
   function settings(state) {
@@ -66,9 +66,9 @@
   }
 
   const mock = demo ? simulation() : null;
-  let live, draft, active = 0, slot = 4, savedIndex = 0;
-  let editor, phone, sourceSignature, toastTimer, conflict = false, disconnected = false;
-  let saving = false, generation = 0, theme = 0, muted = false;
+  let live, draft, active = 0, slot = 4;
+  let editor, sourceSignature, toastTimer, conflict = false, disconnected = false;
+  let saving = false, generation = 0, theme = 0;
   let originalSlots = new Map();
   let editingSensor = '';
   let saveError = '';
@@ -101,7 +101,6 @@
   function openBox(id, title) {
     for (const name of boxes) $(name).hidden = id !== name;
     $('sheetTitle').textContent = title;
-    sheet.classList.toggle('wide', id === 'phoneBox');
     sheet.classList.toggle('guide', id === 'guideBox');
     modalError('');
     if (!sheet.open) sheet.showModal();
@@ -174,7 +173,7 @@
   }
 
   // The same sensor shares its label and maximum across all presets.
-  // Keep the source catalog intact so each view can use its own unsaved or saved mapping.
+  // Project the draft without mutating the sensor catalog.
   function project(sensor, aliases, fanMax) {
     const id = sensor.id;
     const label = Object.hasOwn(aliases, id) ? aliases[id] : sensor.label || id;
@@ -197,13 +196,6 @@
     const status = {at:live.at, online:live.online && !disconnected, mic, theme, level:live.level || 0};
     const draftMic = !draft.voice ? 'off' : live.voice ? mic : 'disconnected';
     editor.update(current(), projected(live, draft), {...status, mic:draftMic});
-    if (phone) {
-      savedIndex = Math.min(savedIndex, live.presets.length - 1);
-      const preset = live.presets[savedIndex];
-      phone.update(preset, projected(live, live), {...status, mic:muted && mic !== 'off' ? 'muted' : mic});
-      $('savedName').textContent = '预设 ' + (savedIndex + 1) + ' / ' + live.presets.length;
-      $('prev').disabled = $('next').disabled = live.presets.length === 1;
-    }
   }
 
   function render() {
@@ -223,10 +215,7 @@
     $('create').disabled = tabs.length >= 10;
     $('create').title = tabs.length > 10 ? '保留旧版预设，少于 10 套后可以新增'
       : tabs.length === 10 ? '已达到 10 套上限' : '复制当前预设';
-    $('saveHint').textContent = tabs.length > 10 ? '已保留旧版全部预设。少于 10 套后可新增。'
-      : demo ? '离线演示仅在当前页面保留修改。' : '保存后同步手机，草稿只在这里预览。';
     $('remove').disabled = tabs.length === 1;
-    $('pageCount').textContent = (active + 1) + ' / ' + tabs.length;
     renderSlot();
     reflectChanges();
     draw();
@@ -533,7 +522,7 @@
       if (demo) mock.save(draft);
       const next = demo ? mock.state(Date.now()) : await api('save', draft);
       accept(next, true);
-      toast(demo ? '演示预设已保存，可打开手机视图查看' : next.connected ? '已保存，手机正在同步' : '已保存到电脑');
+      toast(demo ? '演示预设已保存' : next.connected ? '已保存，手机正在同步' : '已保存到电脑');
     } catch (error) {
       if (error.status === 409) {
         conflict = true;
@@ -766,6 +755,12 @@
   recordButton.addEventListener('blur', () => stopCapture('焦点已移开，已取消录入。'));
   window.addEventListener('blur', () => stopCapture('窗口失去焦点，已取消录入。'));
   document.addEventListener('visibilitychange', () => { if (document.hidden) stopCapture(); });
+  sheet.addEventListener('click', event => {
+    if (event.target !== sheet || capture) return;
+    const rect = sheet.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX >= rect.right ||
+        event.clientY < rect.top || event.clientY >= rect.bottom) sheet.close();
+  });
   sheet.addEventListener('cancel', event => {
     if (capture) { event.preventDefault(); stopCapture('已取消录入，保留原快捷键。'); }
   });
@@ -952,62 +947,7 @@
     }
   };
 
-  function flip(direction) {
-    if (!phone) return;
-    savedIndex = (savedIndex + direction + live.presets.length) % live.presets.length;
-    draw();
-  }
-  $('prev').onclick = () => flip(-1);
-  $('next').onclick = () => flip(1);
-  $('viewSaved').onclick = () => {
-    // Keep the saved view on a stable preset when the draft is copied or reordered.
-    const match = live.presets.findIndex(preset => preset.name === current().name);
-    savedIndex = match >= 0 ? match : Math.min(active, live.presets.length - 1);
-    muted = false;
-    phone = ShellPanel.create($('savedPanel'), {
-      onTheme() { theme = (theme + 1) % 5; draw(); },
-      onMute() {
-        if (!live.voice || micState() === 'disconnected') return;
-        muted = !muted;
-        draw();
-      }
-    });
-    openBox('phoneBox', demo ? '手机视图 · 已保存的模拟预设' : '手机视图 · 已保存的预设');
-    if (demo) seed(phone, live.presets[savedIndex]);
-    draw();
-  };
-  let swipe, ignoreTapUntil = 0;
-  $('savedPanel').addEventListener('click', event => {
-    if (performance.now() < ignoreTapUntil) event.stopImmediatePropagation();
-  }, true);
-  $('savedPanel').onpointerdown = event => {
-    if (!event.isPrimary) return;
-    swipe = {x:event.clientX, y:event.clientY, id:event.pointerId};
-    $('savedPanel').setPointerCapture(event.pointerId);
-  };
-  $('savedPanel').onpointercancel = () => { swipe = null; };
-  $('savedPanel').onpointerup = event => {
-    if (!swipe || event.pointerId !== swipe.id) return;
-    const dx = event.clientX - swipe.x;
-    const dy = event.clientY - swipe.y;
-    swipe = null;
-    if (Math.abs(dx) >= 34 && Math.abs(dx) >= Math.abs(dy) * 1.3) {
-      flip(dx < 0 ? 1 : -1);
-      // Do not treat a swipe over the clock or microphone as a tap.
-      ignoreTapUntil = performance.now() + 320;
-    }
-  };
-  sheet.addEventListener('keydown', event => {
-    if (!phone) return;
-    if (event.key === 'ArrowLeft') flip(-1);
-    if (event.key === 'ArrowRight') flip(1);
-  });
   sheet.onclose = () => {
-    if (phone) {
-      phone.destroy();
-      phone = null;
-      swipe = null;
-    }
     if (!$('pairBox').hidden) cancelOffer();
   };
   window.addEventListener('pagehide', () => {

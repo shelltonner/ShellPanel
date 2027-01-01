@@ -189,7 +189,7 @@ internal sealed class MonitorState : IDisposable {
                 string alias;
                 return new {id=v.id,label=config.aliases.TryGetValue(v.id,out alias)?alias:v.label,unit=v.unit,value=v.value};
             }).ToArray();
-            return Store.Json(new{at=Store.Now,online=online,sensors=readings,
+            return Store.Json(new{desktopVersion="0.1.0-alpha.6",at=Store.Now,online=online,sensors=readings,
                 presets=config.presets,displayStatus=true,voice=config.voice,mic=Mic,level=Level,talk=talk});
         }
     }

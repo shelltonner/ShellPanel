@@ -4,13 +4,42 @@ package io.shellpanel.monitor;
 final class PowerPolicy {
     static final long NORMAL_GRACE_MS = 60_000L;
     static final long LEASE_MS = 120_000L;
+    static final long STARTUP_MS = 90_000L;
+    private static final int[] DISMISS_MS = {0, 650, 1750, 3750};
     private boolean online;
+    private long startupUntil;
 
-    void connected() { online = true; }
+    // Only a real power edge buys boot time. A later link loss gets no grace.
+    void powerChanged(boolean plugged, boolean eligible, long elapsed) {
+        startupUntil = plugged && eligible && !online ? elapsed + STARTUP_MS : 0;
+    }
+
+    void cancelStartup() { startupUntil = 0; }
+
+    boolean starting(long elapsed) {
+        return !online && elapsed < startupUntil;
+    }
+
+    static int dismissDelay(int attempt) {
+        return attempt >= 0 && attempt < DISMISS_MS.length ? DISMISS_MS[attempt] : -1;
+    }
+
+    static boolean mayDismiss(boolean optedIn, boolean preview, boolean showing,
+                              boolean secure, boolean validTrigger) {
+        return optedIn && preview && showing && !secure && validTrigger;
+    }
+
+    static String desktopVersion(String value) {
+        return value != null && value.length() <= 40 &&
+                value.matches("[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?") ? value : "";
+    }
+
+
+    void connected() { online = true; cancelStartup(); }
     void reset() { online = false; }
 
-    boolean keepOn(boolean dedicated, boolean display) {
-        return !dedicated || (display && online);
+    boolean keepOn(boolean dedicated, boolean display, long elapsed) {
+        return !dedicated || (display && (online || starting(elapsed)));
     }
 
     boolean mayWatch(boolean dedicated, boolean display, boolean paused, boolean userLeft) {

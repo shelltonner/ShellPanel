@@ -122,11 +122,13 @@
     function selectedSlot() {
       if (selected < 0) return;
       var b = box(selected);
-      ctx.fillStyle = colors.primary+'18';
-      ctx.strokeStyle = colors.primary;
-      ctx.lineWidth = 3;
-      ctx.fillRect(b[0],b[1],b[2],b[3]);
-      ctx.strokeRect(b[0],b[1],b[2],b[3]);
+      var scale = width / (canvas.clientWidth || width);
+      var radius = parseFloat(getComputedStyle(canvas).getPropertyValue('--phone-radius')) || 14;
+      ctx.beginPath();
+      ctx.roundRect(b[0], b[1], b[2], b[3], radius * scale);
+      ctx.strokeStyle = '#ff3333';
+      ctx.lineWidth = Math.max(4, 2 * scale);
+      ctx.stroke();
     }
 
     function clock(date) {
@@ -154,9 +156,9 @@
       if (mic === 'off') return;
       var live = mic === 'live' && levels.length && levels[levels.length-1] > 0;
       var red = live || mic === 'muted' || mic === 'disconnected';
-      var color = red ? '#ff6368' : colors.accent;
+      var color = red && !colors.mono ? '#ff6368' : colors.accent;
       ctx.save();
-      ctx.translate(1080,82);
+      ctx.translate(1080,84);
       ctx.lineCap = 'round';
       ctx.strokeStyle = color;
       ctx.lineWidth = 4;
@@ -191,7 +193,11 @@
         ctx.stroke();
       } else {
         var state = {muted:'麦克风静音', disconnected:'麦克风未连接'};
-        text(state[mic] || '麦克风待命',48,0,30,color,'left',265);
+        if (state[mic]) text(state[mic],48,0,30,color,'left',265);
+        else {
+          text('麦克风待命',48,0,30,color,'left',165);
+          line(228,0,327,0,color,3.5);
+        }
       }
       ctx.restore();
     }
@@ -364,7 +370,7 @@
           bounds.high = Math.max(bounds.high,v);
         }
         limits.set(unit,bounds);
-        var color = colorFor(sensor,slot,i);
+        var color = colors.mono ? (i ? colors.secondary : colors.primary) : colorFor(sensor,slot,i);
         if (i && color === ink[0]) color = ink[0] === colors.primary ? colors.secondary : colors.primary;
         ink.push(color);
         if (single && isFPS(sensor)) fpsHeader(sensor,x,y);
@@ -387,7 +393,6 @@
       ctx.clip();
       ctx.lineJoin = 'round';
       for (var n = 0; n < list.length; n++) {
-        if (colors.mono && n === 1) ctx.setLineDash([16,8]);
         plot(list[n],x,bottom,limits.get(sensorUnit(list[n].unit)),ink[n]);
       }
       ctx.restore();
@@ -418,11 +423,11 @@
         var step = Math.floor(Date.now()/120000);
         ctx.translate(step%3-1,Math.floor(step/3)%3-1);
       }
-      selectedSlot();
       header();
       line(46,headerHeight,2114,headerHeight,colors.rule,2);
       line(46,headerHeight+rowHeight,2114,headerHeight+rowHeight,colors.rule,2);
       for (var slot=4; slot<10; slot++) chart(slot);
+      selectedSlot();
       if (!online) text('等待 AIDA64 监控数据',1080,height-40,27,colors.label,'center');
       ctx.restore();
     }
@@ -536,8 +541,6 @@
     }
 
     function publishTheme() {
-      display.style.setProperty('--ink',themes[theme].time);
-      display.style.setProperty('--caption',themes[theme].label);
       if (window.Native && window.Native.theme) window.Native.theme(theme);
     }
 
@@ -594,8 +597,8 @@
       hint.hidden = true;
     }
 
-    // Legacy hosts may send a second argument. Let Android own the display timeout.
-    window.powerState = function (mode) {
+    // A legacy numeric grace value must never start a new waiting period.
+    window.powerState = function (mode, starting) {
       if (mode !== 'normal' && mode !== 'dedicated' && mode !== 'locked') return;
       var changed = locked !== (mode === 'locked');
       locked = mode === 'locked';
@@ -603,7 +606,9 @@
       if (changed) paint();
       else controls();
       powerHint.hidden = false;
-      if (locked) powerHint.textContent = '已锁屏 · 解锁后可操作';
+      if (starting === true && mode !== 'normal')
+        powerHint.textContent = (locked ? '已锁屏 · ' : '') + '已接通电源，等待电脑启动';
+      else if (locked) powerHint.textContent = '已锁屏 · 解锁后可操作';
       else if (mode === 'normal') powerHint.textContent = '普通模式 · 前台常亮';
       else powerHint.textContent = '专用副屏 · 等待时按系统设置息屏';
     };

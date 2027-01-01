@@ -156,7 +156,7 @@ public final class PowerService extends Service {
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
-    // API 27–33 only. A single time-limited pulse after authenticated recovery.
+    // API 27–33 only. A bounded pulse on power restoration or authenticated recovery.
     // Never acquire a permanent CPU lock or dismiss the user's keyguard.
     @SuppressWarnings("deprecation")
     static void pulse(Context context) {

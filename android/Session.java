@@ -35,6 +35,8 @@ final class Session extends Thread implements Microphone.Output {
     private final Socket socket = new Socket();
     private final Object writer = new Object();
     private volatile int display = -5;
+    private volatile String desktopVersion;
+    String desktopVersion() { return desktopVersion == null ? "" : desktopVersion; }
     private volatile boolean stopped;
     private volatile boolean authenticated;
     private volatile boolean available;
@@ -117,6 +119,8 @@ final class Session extends Thread implements Microphone.Output {
                 JSONObject frame = new JSONObject(input.next(512 * 1024));
                 if (stopped) break;
                 lastSeen = SystemClock.elapsedRealtime();
+                if (desktopVersion == null)
+                    desktopVersion = PowerPolicy.desktopVersion(frame.optString("desktopVersion", ""));
                 String state = frame.optString("mic", "off");
                 available = "ready".equals(state) || "live".equals(state);
                 if (!available) state = "off";

@@ -38,6 +38,7 @@ internal static class Checks {
                 if(frame){
                     string json=input.ReadLine();
                     Check(json.Contains("\"presets\"")&&json.Contains("\"talk\":0")&&!json.Contains("TOTHER"),"frame data minimization");
+                    Check(json.Contains("\"desktopVersion\":\"0.1.0-alpha.6\""),"authenticated phone receives desktop version");
                     Check(json.Contains("\"displayStatus\":true")&&!json.Contains("\"phoneView\""),"report support, keep editor state private");
                     if(state!=null){
                         Check(state.State(link).Contains("\"phoneView\":\"\""),"authenticated legacy client has no display report");

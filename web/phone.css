@@ -2,7 +2,7 @@
 [hidden] { display: none !important }
 body {
   background: #000;
-  color: #acbed6;
+  color: #ddd;
   font-family: SPMono, SPHan, "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   display: flex;
   justify-content: center;
@@ -17,7 +17,7 @@ body {
 #display { position: relative; width: 100vw; height: 100vh }
 canvas { display: block; width: 100%; height: 100% }
 button { font: inherit; color: inherit; border: 0; padding: 0; background: transparent }
-button:focus-visible { outline: 2px solid var(--ink,#53f5e0) }
+button:focus-visible { outline: 2px solid #FFC935 }
 /* The renderer uses 144 vertical units for a 2160-unit-wide control row. */
 .hotspot { position: absolute; top: 0; height: var(--header-height,6.66667vw) }
 #microphone { left: 47.685%; width: 18.056% }
@@ -33,9 +33,9 @@ button:focus-visible { outline: 2px solid var(--ink,#53f5e0) }
   text-align: center;
   font-size: 3vmin;
   line-height: 1.5;
-  color: #eef6ff;
-  background: #0c1017ee;
-  border: 1px solid #354352;
+  color: #fff;
+  background: #000;
+  border: 1px solid #FFC935;
   border-radius: 2vmin;
   pointer-events: none;
   animation: reveal 320ms step-end;
@@ -44,7 +44,7 @@ button:focus-visible { outline: 2px solid var(--ink,#53f5e0) }
   display: block;
   margin-top: 1.3vmin;
   height: .65vmin;
-  background: var(--ink,#53f5e0);
+  background: #FFC935;
   border-radius: 1vmin;
   transform-origin: left;
   animation: hold 3s linear;
@@ -67,15 +67,15 @@ h1 {
   display: flex;
   align-items: center;
   gap: 2vmin;
-  color: #f4f7ff;
+  color: #fff;
   font: 500 5.7vmin SPMono, monospace;
   margin: 0 0 2vmin;
 }
 h1 svg { width: 8.5vmin; height: 8.5vmin }
-p { font-size: 3.6vmin; margin: 2vmin 0 0; color: #dce6f3 }
+p { font-size: 3.6vmin; margin: 2vmin 0 0; color: #eee }
 #powerHint {
   font-size: 2.9vmin;
-  color: var(--caption,#94a5bb);
+  color: #bbb;
   font-variant-numeric: tabular-nums;
 }
 #settings {
@@ -84,9 +84,9 @@ p { font-size: 3.6vmin; margin: 2vmin 0 0; color: #dce6f3 }
   top: 3vmin;
   padding: 1.6vmin 3vmin;
   font-size: 3vmin;
-  color: var(--ink,#53f5e0);
-  border: 1px solid #343e4b;
-  background: #101419;
+  color: #FFC935;
+  border: 1px solid #FFC935;
+  background: #000;
   border-radius: 1.5vmin;
 }
 

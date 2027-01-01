@@ -7,7 +7,7 @@ using System.Reflection;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("ShellPanel Setup")]
-[assembly: AssemblyVersion("0.1.0.5")]
+[assembly: AssemblyVersion("0.1.0.6")]
 internal sealed class Setup : Form {
     readonly CheckBox cable=new CheckBox();
     readonly Button install=new Button();
@@ -24,7 +24,7 @@ internal sealed class Setup : Form {
         Font=new Font("Microsoft YaHei UI",10);ClientSize=new Size(586,436);
         FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
         TextAt("ShellPanel",24,23,48,white);
-        TextAt("0.1.0-alpha.5   /   Windows 预览版",76,10,26,blue);
+        TextAt("0.1.0-alpha.6   /   Windows 预览版",76,10,26,blue);
         TextAt("仅安装到当前账户，并在开始菜单添加快捷方式。请另外安装 AIDA64，游戏帧率需要 RTSS。已有私人版不会被替换。",115,10,54,gray);
         if(Assembly.GetExecutingAssembly().GetManifestResourceInfo("VB-CABLE.zip")==null)cable.Enabled=false;
         cable.Text="同时启动 VB-CABLE 标准版安装向导（可选）";cable.Location=new Point(30,177);

@@ -22,11 +22,7 @@
     <symbol id="save" viewBox="0 0 24 24"><path d="M4 3h12l5 5v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM7 3v6h9V3M7 21v-8h10v8"/></symbol>
     <symbol id="pen" viewBox="0 0 24 24"><path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Zm10-10 4 4"/></symbol>
     <symbol id="delete" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3m-10 0 1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7m4-7v7"/></symbol>
-    <symbol id="mobile" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M5 10v4"/></symbol>
-    <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
     <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
-    <symbol id="left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
-    <symbol id="right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></symbol>
     <symbol id="tune" viewBox="0 0 24 24"><path d="M4 6h4m4 0h8M4 18h8m4 0h4M4 12h10m4 0h2"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="18" r="2"/><circle cx="16" cy="12" r="2"/></symbol>
   </svg>
@@ -34,15 +30,15 @@
     <div class="wrap top">
       <div class="brand">
         <svg width="38" height="38" viewBox="0 0 64 64" aria-hidden="true">
-          <rect x="5" y="5" width="54" height="54" rx="13" fill="#000" stroke="#53f5e0" stroke-width="4"/>
-          <path d="M13 34 H22 L27 20 L35 45 L41 28 L45 34 H51" fill="none" stroke="#b693ff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="5" y="5" width="54" height="54" rx="13" fill="#000"/>
+          <path d="M13 34 H22 L27 20 L35 45 L41 28 L45 34 H51" fill="none" stroke="#FFC935" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         ShellPanel
       </div>
       <div class="statuses">
         <span class="mode" id="mode" hidden></span>
         <button id="openSource" class="quiet" aria-label="AIDA64 数据源与读取设置"><span id="sourceDot" class="dot"></span><span id="sourceLabel">AIDA64</span></button>
-        <span class="phoneState"><span id="phoneDot" class="dot"></span><span id="sync" role="status">正在连接</span></span>
+        <span class="phoneState" title="关闭网页后 SP 仍在托盘运行。退出 SP、电脑休眠或网络中断后，手机会等待重连。"><span id="phoneDot" class="dot"></span><span id="sync" role="status">正在连接</span></span>
         <button class="quiet" id="openVoice" disabled><svg><use href="#mic"/></svg><span id="micStatus">麦克风</span></button>
       </div>
       <nav aria-label="配对与帮助">
@@ -54,33 +50,25 @@
   </header>
   <main class="wrap">
     <div id="error" class="notice" role="alert" hidden></div>
-    <div class="heading">
-      <h1>面板预设</h1>
-      <span id="dirty" hidden>有未保存的更改</span>
-      <div class="actions">
-        <button id="discard" disabled>取消</button>
-        <button class="primary" id="saveAll" disabled><svg><use href="#save"/></svg>保存预设</button>
-      </div>
-    </div>
     <div id="loading" role="status">正在读取电脑设置…</div>
     <div id="workspace" hidden>
-      <div class="presets">
-        <div id="pages" role="group" aria-label="选择预设"></div>
-        <button id="create" aria-label="复制当前预设" title="复制当前预设，最多 10 套"><svg><use href="#plus"/></svg></button>
-        <button class="quiet danger" id="remove" title="删除当前预设" aria-label="删除当前预设"><svg><use href="#delete"/></svg></button>
+      <div class="heading">
+        <h1>面板预设</h1>
+        <div class="presets">
+          <div id="pages" role="group" aria-label="选择预设"></div>
+          <button id="create" aria-label="复制当前预设" title="复制当前预设，最多 10 套"><svg><use href="#plus"/></svg></button>
+        </div>
+        <div class="actions">
+          <span id="dirty" hidden>有未保存的更改</span>
+          <button class="quiet danger" id="remove" title="删除当前预设" aria-label="删除当前预设"><svg><use href="#delete"/></svg></button>
+          <button id="discard" disabled>取消</button>
+          <button class="primary" id="saveAll" disabled><svg><use href="#save"/></svg>保存预设</button>
+        </div>
       </div>
       <div class="work">
         <section class="preview">
-          <div class="row">
-            <h2><svg><use href="#pulse"/></svg>面板预览</h2>
-            <button class="quiet link" id="viewSaved"><svg><use href="#mobile"/></svg>手机视图</button>
-          </div>
           <div class="bezel">
             <canvas id="panel" aria-label="面板预览，点选读数或曲线图可编辑对应位置"></canvas>
-          </div>
-          <div class="row details">
-            <span>点选读数或图表，再编辑监控项目。</span>
-            <span id="pageCount"></span>
           </div>
         </section>
         <section class="inspector" aria-labelledby="editTitle">
@@ -111,10 +99,6 @@
           <p id="scale"></p>
         </section>
       </div>
-      <footer class="row">
-        <span id="saveHint"></span>
-        <span>手机左右滑动切换预设，长按画面 3 秒进入设置。</span>
-      </footer>
     </div>
     <noscript>请在支持 JavaScript 的浏览器中打开编辑器。</noscript>
   </main>
@@ -132,7 +116,7 @@
           <p id="fanHelp"></p>
         </div>
         <div class="sample"><span id="sampleLabel"></span><output id="sampleValue" for="alias fanMax"></output></div>
-        <div class="actions"><button type="button" data-close>取消</button><button id="addSensor" class="primary">加入草稿</button></div>
+        <div class="actions"><button type="button" data-close>取消</button><button id="addSensor" class="primary">确定</button></div>
       </form>
       <div id="guideBox" hidden>
         <details open>
@@ -147,17 +131,17 @@
           <summary>怎样设置监控读数和风扇百分比？</summary>
           <p>在 AIDA64 的「文件 → 设置 → 硬件监控 → 外部程序」启用共享内存。SP 会自动匹配共享读数。游戏帧率还需要 RTSS 采集数据。</p>
           <p>风扇优先显示硬件提供的百分比。只有转速时，点监控项目旁的铅笔，填写厂商标注的额定最高转速。留空时显示「—」。</p>
-          <p>选中数字预设后点加号会复制当前布局，最多 10 套。选「手机视图」检查已保存的内容。离线演示的更改只在当前页面保留。</p>
+          <p>选中数字预设后点加号会复制当前布局，最多 10 套。离线演示的更改只在当前页面保留。</p>
         </details>
         <details>
           <summary>手机怎么操作？</summary>
           <p>左右滑动切换预设，点时间轮换 5 套配色。长按监控画面任意位置 3 秒打开「连接与显示」，在「显示模式」切换用途。也可以从等待页进入。</p>
           <p>普通模式前台保持常亮，切到后台会停麦。固定使用时可选「专用副屏」。按引导选择连接通知和锁屏只读预览。若系统询问能否「在锁屏上显示」，可自行决定是否允许。错过授权时，请从「权限与后台运行」检查系统设置。</p>
-          <p>锁屏预览可能让旁人看到监控数据，手机仍保留系统锁屏。电脑断开后按系统设置息屏。若连接恢复时手机没有亮起，可手动亮屏或点连接通知。</p>
+          <p>开启锁屏预览后，旁人也能看到监控数据。电脑断开后手机按系统设置息屏。若重连时屏幕仍暗，可手动亮屏或点连接通知。自动解除滑动锁屏的条件和风险见「配对手机」里的亮屏说明。</p>
         </details>
         <details>
           <summary>怎样让电脑端 SP 自动运行？</summary>
-          <p>右键点击 Windows 系统托盘中的 ShellPanel 图标，勾选「随 Windows 登录自动启动」。登录当前 Windows 账户后，SP 在托盘静默运行。双击图标打开编辑器，关闭网页后托盘仍保持连接。</p>
+          <p>右键点击 Windows 系统托盘中的 ShellPanel 图标，勾选「开机自启」。登录当前 Windows 账户后，SP 在托盘静默运行。双击图标打开编辑器，关闭网页后 SP 仍在托盘运行。退出 SP、电脑休眠或网络中断后，手机会等待重连。</p>
         </details>
         <details>
           <summary>怎样和语音输入软件共用快捷键？</summary>
@@ -180,7 +164,10 @@
         <details id="displayHelp" hidden>
           <summary>如何让手机跟随电脑亮屏？</summary>
           <p>在手机监控画面任意位置长按 3 秒，进入「连接与显示」→「显示模式」→「专用副屏」。按提示选择通知和锁屏只读预览，部分系统还需要在应用设置中允许锁屏显示。</p>
-          <p>右键点击 Windows 托盘里的 ShellPanel 图标，勾选「随 Windows 登录自动启动」，登录 Windows 时电脑端 SP 会在托盘自动运行。</p>
+          <p>专用副屏接通电源时会给电脑最多 90 秒启动。电脑已连接时拔线仍常亮，电脑离线后按系统设置息屏。</p>
+          <p>「自动解除滑动锁屏」默认关闭。仅限无密码的专用手机。开启后，接通外部电源（包括普通充电器）或已配对电脑通过认证重新上线时，SP 会尝试解除整机锁屏，旁人也能操作整台手机。</p>
+          <p>如需启用，在「专用副屏」勾选「允许锁屏只读预览」和「自动解除滑动锁屏」，点「保存选择」，返回监控画面。</p>
+          <p>右键点击 Windows 托盘里的 ShellPanel 图标，勾选「开机自启」，登录 Windows 时电脑端 SP 会在托盘自动运行。</p>
         </details>
         <div id="network">
           <label for="address">电脑局域网地址</label>
@@ -230,15 +217,6 @@
         </ol>
         <p>SP 只读取已共享的数据。「—」表示当前没有读数。共享后，本机其他应用也能读取这些数据。</p>
         <div class="actions"><button data-close>知道了</button></div>
-      </div>
-      <div id="phoneBox" hidden>
-        <canvas id="savedPanel" aria-label="已保存的手机预设"></canvas>
-        <div class="pager">
-          <button id="prev" aria-label="上一套预设"><svg><use href="#left"/></svg></button>
-          <strong id="savedName"></strong>
-          <button id="next" aria-label="下一套预设"><svg><use href="#right"/></svg></button>
-        </div>
-        <p>左右滑动切换已保存的预设。点时间切换配色，点麦克风可在这里模拟静音。</p>
       </div>
       <p id="modalError" role="alert" hidden></p>
     </div>
