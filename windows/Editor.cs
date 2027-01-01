@@ -97,6 +97,18 @@ internal sealed class Editor : IDisposable {
         string body=Encoding.UTF8.GetString(raw);
         try{
             switch(path){
+                case "/api/hotkey-capture":
+                    string lease=state.BeginCapture();
+                    if(lease==null){Error(stream,409,"另一个窗口正在录入快捷键，请稍后再试");return;}
+                    Json(stream,200,Store.Json(new{ok=true,lease=lease}));return;
+                case "/api/hotkey-release":
+                    var requestLease=Store.Decode<Dictionary<string,string>>(body);
+                    string received;
+                    if(requestLease==null||!requestLease.TryGetValue("lease",out received)||String.IsNullOrEmpty(received)){
+                        Error(stream,400,"缺少录入标记");return;
+                    }
+                    if(!state.EndCapture(received)){Error(stream,409,"录入窗口已改变");return;}
+                    break;
                 case "/api/save":
                     Settings draft;
                     try{draft=Store.Decode<Settings>(body);if(draft==null)throw new InvalidDataException();}

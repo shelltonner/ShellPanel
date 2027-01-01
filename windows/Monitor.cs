@@ -19,7 +19,7 @@ internal sealed class Settings {
     public bool voice {get;set;}
     public string device {get;set;}
     public int revision {get;set;}
-    internal void Check(){
+    internal TalkShortcut Check(){
         if(presets==null || presets.Length<1 || presets.Length>12) throw new ArgumentException("请保留 1 至 12 套预设");
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(var p in presets){
@@ -34,9 +34,10 @@ internal sealed class Settings {
                     throw new ArgumentException("监控项目无效或重复");
             }
         }
-        if(!Regex.IsMatch(hotkey??"",@"\A(F([1-9]|1[0-2])|[A-Z])\z")) throw new ArgumentException("请选择可用快捷键");
+        var binding=new TalkShortcut(hotkey);
         if(device==null || device.Length>128 || (voice&&String.IsNullOrWhiteSpace(device)))
             throw new ArgumentException("请选择音频输出设备");
+        return binding;
     }
 }
 internal static class Store {
@@ -60,7 +61,10 @@ internal sealed class MonitorState : IDisposable {
     Settings config;
     Sensor[] values=new Sensor[0];
     string[][] defaults;
-    bool online,wasDown;
+    bool online;
+    TalkShortcut shortcut=new TalkShortcut("F8");
+    string captureLease;
+    readonly System.Diagnostics.Stopwatch captureTime=new System.Diagnostics.Stopwatch();
     int lastId,talk;
     string phoneMic="off";
     AudioSink output;
@@ -68,11 +72,10 @@ internal sealed class MonitorState : IDisposable {
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     public MonitorState(bool start){
         if(File.Exists(Store.PathFor("settings.json"))){
-            config=Store.Decode<Settings>(File.ReadAllText(Store.PathFor("settings.json")));config.Check();
+            config=Store.Decode<Settings>(File.ReadAllText(Store.PathFor("settings.json")));shortcut=config.Check();
         }
         if(start) Poll();
         else Sample(new List<Sensor>());
-        wasDown=true;
         if(start)timer=new System.Threading.Timer(t=>Tick(),null,0,35);
     }
     internal void Poll(){
@@ -107,13 +110,13 @@ internal sealed class MonitorState : IDisposable {
     }
     static string[] Devices(){try{return AudioSink.Devices();}catch{return new string[0];}}
     internal bool Save(Settings next){
-        next.Check();
+        var nextShortcut=next.Check();
         if(next.voice && Devices().Count(n=>n==next.device)!=1) throw new ArgumentException("音频设备已断开或重名，请重新选择");
         lock(gate){
             if(config.revision!=next.revision)return false;
             next.revision=checked(next.revision+1);
             Store.Put("settings.json",Encoding.UTF8.GetBytes(Store.Json(next)));
-            StopTalk();config=next;wasDown=true;changed.Set();
+            StopTalk();config=next;shortcut=nextShortcut;changed.Set();
             return true;
         }
     }
@@ -138,7 +141,7 @@ internal sealed class MonitorState : IDisposable {
     }
     volatile bool active;
     public void SetConnection(bool connected){
-        lock(gate){active=connected;phoneMic="off";wasDown=true;StopTalk();}
+        lock(gate){active=connected;phoneMic="off";shortcut.Reset();StopTalk();}
     }
     void StopTalk(){
         if(talk>0)changed.Set();
@@ -146,13 +149,48 @@ internal sealed class MonitorState : IDisposable {
         talk=0;
         if(output!=null){try{output.Dispose();}catch{} output=null;}
     }
-    void Tick(){
+    bool Capturing(){
+        if(captureLease==null)return false;
+        if(captureTime.ElapsedMilliseconds<12000)return true;
+        captureLease=null;
+        shortcut.Reset();
+        return false;
+    }
+    internal string BeginCapture(){
         lock(gate){
-            if(!active||!config.voice)return;
-            bool down=(GetAsyncKeyState((int)(Keys)Enum.Parse(typeof(Keys),config.hotkey))&0x8000)!=0;
-            if(down&&!wasDown&&phoneMic=="ready"){lastId=lastId==Int32.MaxValue?1:lastId+1;talk=lastId;changed.Set();}
-            if(!down && talk!=0)StopTalk();
-            wasDown=down;
+            if(Capturing())return null;
+            StopTalk();
+            shortcut.Reset();
+            captureTime.Restart();
+            captureLease=Guid.NewGuid().ToString("N");
+            return captureLease;
+        }
+    }
+    internal bool EndCapture(string lease){
+        lock(gate){
+            if(captureLease==null)return true;
+            if(lease!=captureLease)return false;
+            captureLease=null;
+            captureTime.Reset();
+            shortcut.Reset();
+            return true;
+        }
+    }
+    static bool KeyDown(Keys key){return (GetAsyncKeyState((int)key)&0x8000)!=0;}
+    void Tick(){SampleShortcut(KeyDown);}
+    internal void SampleShortcut(Func<Keys,bool> down){
+        lock(gate){
+            if(!active||!config.voice||Capturing())return;
+            if(phoneMic!="ready" && phoneMic!="live"){shortcut.Reset();return;}
+            if(!shortcut.Update(down)){
+                if(talk!=0)StopTalk();
+                return;
+            }
+            if(talk==0&&phoneMic=="ready"){
+                lastId=lastId==Int32.MaxValue?1:lastId+1;
+                talk=lastId;
+                changed.Set();
+            }
         }
     }
     public void PhoneStatus(int status){
@@ -160,7 +198,8 @@ internal sealed class MonitorState : IDisposable {
             if(!active||!config.voice){phoneMic="off";return;}
             if(status==-3||status==0){
                 phoneMic=status==-3?"muted":"off";
-                if(talk!=0){StopTalk();wasDown=true;}
+                shortcut.Reset();
+                if(talk!=0)StopTalk();
             }else if(status==-2)phoneMic="ready";
             else if(status==-4&&talk>0)phoneMic="live";
         }
@@ -169,7 +208,7 @@ internal sealed class MonitorState : IDisposable {
         lock(gate){
             if(id==0||talk!=id||!active||!config.voice)return;
             try{if(output==null)output=new AudioSink(config.device);output.Push(pcm);}
-            catch{StopTalk();wasDown=true;}
+            catch{StopTalk();shortcut.Reset();}
         }
     }
     public void Dispose(){if(timer!=null)timer.Dispose();SetConnection(false);}

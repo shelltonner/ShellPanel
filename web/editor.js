@@ -122,7 +122,7 @@
     try {
       const options = {
         signal:controller.signal, cache:'no-store', redirect:'error', credentials:'omit',
-        keepalive:path === 'cancel',
+        keepalive:path === 'cancel' || path === 'hotkey-release',
         headers:{'X-SP':token}
       };
       if (data !== undefined) {
@@ -445,6 +445,200 @@
     openBox('sourceBox', 'AIDA64 硬件监控');
   };
 
+  const hotkey = $('hotkey');
+  const recordButton = $('captureHotkey');
+  const modifierButtons = [...$('hotkeyMods').querySelectorAll('button')];
+  const labels = {
+    Space:'空格', Enter:'回车', Backspace:'退格', PageUp:'Page Up', PageDown:'Page Down',
+    Left:'←', Right:'→', Up:'↑', Down:'↓', CapsLock:'Caps Lock', ScrollLock:'Scroll Lock',
+    NumLock:'Num Lock', NumAdd:'小键盘 +', NumSubtract:'小键盘 −', NumMultiply:'小键盘 ×',
+    NumDivide:'小键盘 ÷', NumDecimal:'小键盘 .', Minus:'-', Equal:'=', BracketLeft:'[',
+    BracketRight:']', Backslash:'\\', Semicolon:';', Quote:"'", Comma:',', Period:'.', Slash:'/', Backquote:'\x60'
+  };
+
+  function buildHotkeyMenu() {
+    const addGroup = (name, items) => {
+      const group = document.createElement('optgroup');
+      group.label = name;
+      for (const key of items) group.append(new Option(labels[key] || key, key));
+      hotkey.append(group);
+    };
+    addGroup('功能键', Array.from({length:24}, (_,i) => 'F' + (i + 1)));
+    addGroup('字母', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    addGroup('数字', '0123456789');
+    addGroup('常用键', ['Space','Tab','Enter','Backspace','Insert','Delete','Home','End','PageUp','PageDown']);
+    addGroup('方向键', ['Left','Right','Up','Down']);
+    addGroup('锁定与暂停', ['CapsLock','ScrollLock','Pause','NumLock']);
+    const digits = Array.from({length:10}, (_,i) => 'Num' + i);
+    for (const key of digits) labels[key] = '小键盘 ' + key.slice(3);
+    addGroup('小键盘', digits.concat(['NumAdd','NumSubtract','NumMultiply','NumDivide','NumDecimal']));
+    addGroup('标点', ['Minus','Equal','BracketLeft','BracketRight','Backslash','Semicolon','Quote','Comma','Period','Slash','Backquote']);
+  }
+
+  function selectedKeys() {
+    return modifierButtons.filter(b => b.getAttribute('aria-pressed') === 'true')
+      .map(b => b.dataset.mod).concat(hotkey.value);
+  }
+
+  function reservedHotkey(keys) {
+    const main = keys[keys.length - 1];
+    return (keys.includes('Alt') && (main === 'Tab' || main === 'F4' ||
+      (main === 'Delete' && keys.includes('Ctrl')))) || (keys.includes('Win') && main === 'L');
+  }
+
+  function keyHint(message, state = '') {
+    $('hotkeyHint').dataset.state = state;
+    $('hotkeyHint').textContent = message;
+  }
+
+  function showHotkey() {
+    const keys = selectedKeys();
+    $('hotkeyValue').textContent = keys.map(key => labels[key] || key).join(' + ');
+    if (reservedHotkey(keys)) keyHint('该组合由系统占用，请换一个快捷键。', 'error');
+    else keyHint(keys.length === 1 ? '只选主键即可使用单键，也可以点选多个修饰键。' :
+      '系统或浏览器可能占用组合键。若录入失败，请用上方菜单选择。');
+  }
+
+  function setHotkey(keys) {
+    for (const button of modifierButtons) {
+      button.setAttribute('aria-pressed', String(keys.includes(button.dataset.mod)));
+    }
+    hotkey.value = keys[keys.length - 1];
+    showHotkey();
+  }
+  for (const button of modifierButtons) {
+    button.onclick = () => {
+      button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
+      showHotkey();
+    };
+  }
+  hotkey.onchange = showHotkey;
+
+  const keyCodes = {
+    ArrowUp:'Up', ArrowDown:'Down', ArrowLeft:'Left', ArrowRight:'Right',
+    ControlLeft:'Ctrl', ControlRight:'Ctrl', AltLeft:'Alt', AltRight:'Alt',
+    ShiftLeft:'Shift', ShiftRight:'Shift', MetaLeft:'Win', MetaRight:'Win'
+  };
+  function mainKey(code) {
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+    if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+    if (code === 'NumpadEnter') return 'Enter';
+    if (code.startsWith('Numpad')) return 'Num' + code.slice(6);
+    return keyCodes[code] || code;
+  }
+
+  let capture = null;
+  function release(lease) {
+    if (!demo) api('hotkey-release', {lease}).catch(() => {
+      toast('电脑端暂时未响应，按住说话会在几秒后自动恢复。');
+    });
+  }
+
+  function stopCapture(message, state) {
+    if (!capture) return;
+    const session = capture;
+    capture = null;
+    clearTimeout(session.timer);
+    window.removeEventListener('keydown', recordKey, true);
+    recordButton.textContent = '按键录入';
+    $('voiceBox').querySelector('.primary').disabled = false;
+    for (const control of [...modifierButtons, hotkey]) control.disabled = false;
+    if (session.ready) release(session.lease);
+    showHotkey();
+    if (message) keyHint(message, state);
+  }
+
+  // Hold the captured key away from the focused button and browser until keyup.
+  // In particular, a held Space or Enter must not click the record button again.
+  function suppressUntilUp(code) {
+    const remove = () => {
+      window.removeEventListener('keydown', block, true);
+      window.removeEventListener('keyup', block, true);
+      window.removeEventListener('blur', remove);
+    };
+    function block(event) {
+      if (event.code !== code) return;
+      if (event.type === 'keydown' && !event.repeat) { remove(); return; }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.type === 'keyup') remove();
+    }
+    window.addEventListener('keydown', block, true);
+    window.addEventListener('keyup', block, true);
+    window.addEventListener('blur', remove);
+  }
+
+  function recordKey(event) {
+    if (!capture) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.repeat && event.code) suppressUntilUp(event.code);
+    if (event.code === 'Escape' || event.key === 'Escape') {
+      stopCapture('已取消录入，保留原快捷键。');
+      return;
+    }
+    if (event.repeat || event.isComposing || event.keyCode === 229) return;
+    if (!capture.ready) {
+      keyHint('正在暂停按住说话，请等提示后重新按键。', 'active');
+      return;
+    }
+    if (performance.now() >= capture.deadline) {
+      stopCapture('录入超时，请重新录入。');
+      return;
+    }
+    const key = mainKey(event.code || '');
+    const flags = {Ctrl:event.ctrlKey, Alt:event.altKey, Shift:event.shiftKey, Win:event.metaKey};
+    const mods = modifierButtons.map(button => button.dataset.mod).filter(mod => flags[mod]);
+    if (modifierButtons.some(b => b.dataset.mod === key)) {
+      keyHint('请再按一个主键，例如 V 或 F8。按 Esc 取消。', 'active');
+      return;
+    }
+    if (![...hotkey.options].some(option => option.value === key)) {
+      stopCapture('暂不支持此按键，请从菜单选择。', 'error');
+      return;
+    }
+    const keys = mods.concat(key);
+    if (reservedHotkey(keys)) {
+      stopCapture('该组合由系统占用，请换一个快捷键。', 'error');
+      return;
+    }
+    setHotkey(keys);
+    stopCapture('已录入，点击「加入草稿」后再保存预设。');
+  }
+
+  recordButton.onclick = async () => {
+    if (capture) { stopCapture('已取消录入，保留原快捷键。'); return; }
+    const session = {ready:false, deadline:performance.now() + 8000};
+    capture = session;
+    modalError('');
+    recordButton.focus();
+    recordButton.textContent = '准备中…';
+    $('voiceBox').querySelector('.primary').disabled = true;
+    for (const control of [...modifierButtons, hotkey]) control.disabled = true;
+    window.addEventListener('keydown', recordKey, true);
+    session.timer = setTimeout(() => stopCapture('录入超时，请重新录入。'), 8000);
+    keyHint('正在暂停按住说话，请稍候。', 'active');
+    try {
+      const reply = demo ? {ok:true} : await api('hotkey-capture', {});
+      if (!reply || reply.ok !== true) throw new Error('录入准备失败，请重试。');
+      // A late reply belongs only to the canceled session, even if another tab is now recording.
+      if (session !== capture) { release(reply.lease); return; }
+      session.lease = reply.lease;
+      session.ready = true;
+      recordButton.textContent = '取消录入';
+      keyHint('请按下单键或组合键，例如 Ctrl + Shift + V。按 Esc 取消。', 'active');
+    } catch (error) {
+      if (session === capture) stopCapture(error.message, 'error');
+    }
+  };
+  recordButton.addEventListener('blur', () => stopCapture('焦点已移开，已取消录入。'));
+  window.addEventListener('blur', () => stopCapture('窗口失去焦点，已取消录入。'));
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stopCapture(); });
+  sheet.addEventListener('cancel', event => {
+    if (capture) { event.preventDefault(); stopCapture('已取消录入，保留原快捷键。'); }
+  });
+  sheet.addEventListener('close', () => stopCapture());
+
   function updateVoiceDevices() {
     const devices = $('device');
     const enabled = $('enabled').checked;
@@ -455,7 +649,7 @@
       if (chosen && !live.devices.includes(chosen)) devices.add(new Option(chosen + ' · 已断开', chosen));
       devices.value = chosen;
     }
-    devices.disabled = $('hotkey').disabled = !enabled;
+    devices.disabled = !enabled;
     $('voiceHint').textContent = !live.devices.length ? '没有找到播放设备。请先接入声卡或虚拟音频设备。'
       : '声音会送到指定的电脑播放设备。选择扬声器时，请注意回声。';
   }
@@ -464,13 +658,20 @@
     $('enabled').checked = draft.voice;
     $('device').replaceChildren(new Option(draft.device, draft.device));
     delete $('device').dataset.list;
-    $('hotkey').value = draft.hotkey;
+    setHotkey(draft.hotkey.split('+'));
     updateVoiceDevices();
     openBox('voiceBox', '手机麦克风');
   };
   $('enabled').onchange = updateVoiceDevices;
   $('voiceBox').onsubmit = event => {
     event.preventDefault();
+    if (capture) return;
+    const keys = selectedKeys();
+    if (reservedHotkey(keys)) {
+      keyHint('该组合由系统占用，请换一个快捷键。', 'error');
+      hotkey.focus();
+      return;
+    }
     const device = $('device').value;
     if ($('enabled').checked && (!device || live.devices.filter(name => name === device).length !== 1)) {
       modalError('请选择已连接、名称唯一的播放设备。');
@@ -478,7 +679,7 @@
     }
     draft.voice = $('enabled').checked;
     draft.device = device;
-    draft.hotkey = $('hotkey').value;
+    draft.hotkey = keys.join('+');
     sheet.close();
     reflectChanges();
     if (changed()) toast('点击「保存预设」后，麦克风设置一同生效');
@@ -652,6 +853,7 @@
     if (!$('pairBox').hidden) cancelOffer();
   };
   window.addEventListener('pagehide', () => {
+    stopCapture();
     if (pendingCode) cancelOffer();
   });
   window.addEventListener('beforeunload', event => {
@@ -679,8 +881,7 @@
       onMute() { $('openVoice').click(); }
     });
     buildPicker();
-    for (let key = 1; key <= 12; key++) $('hotkey').add(new Option('F' + key, 'F' + key));
-    for (const key of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') $('hotkey').add(new Option(key, key));
+    buildHotkeyMenu();
     if (demo) {
       live = mock.state(Date.now());
       seed(editor, live.presets[0]);

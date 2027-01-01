@@ -130,9 +130,24 @@
         <p id="voiceHint"></p>
         <label for="device">电脑播放设备</label>
         <select id="device"></select>
-        <label for="hotkey">按住说话的快捷键</label>
-        <select id="hotkey"></select>
-        <p>请在手机授权后点按麦克风进入待命。此快捷键在其他应用中也有效，按住说话，松开停止。建议选不常用的功能键。</p>
+        <fieldset class="hotkeyField">
+          <legend>按住说话的快捷键</legend>
+          <div class="hotkeyMenu">
+            <div id="hotkeyMods" role="group" aria-label="修饰键，可多选">
+              <button type="button" data-mod="Ctrl" aria-pressed="false">Ctrl</button>
+              <button type="button" data-mod="Alt" aria-pressed="false">Alt</button>
+              <button type="button" data-mod="Shift" aria-pressed="false">Shift</button>
+              <button type="button" data-mod="Win" aria-pressed="false">Win</button>
+            </div>
+            <select id="hotkey" aria-label="主键"></select>
+          </div>
+          <div class="hotkeyPreview">
+            <strong id="hotkeyValue" aria-live="polite"></strong>
+            <button type="button" id="captureHotkey" aria-describedby="hotkeyHint">按键录入</button>
+          </div>
+          <p id="hotkeyHint" role="status"></p>
+        </fieldset>
+        <p class="voiceNote">手机授权后点按麦克风进入待命。快捷键全局生效，松开任意组成键停止说话。建议选较少用的按键。</p>
         <details>
           <summary>怎样把手机用作电脑麦克风？</summary>
           <p>有声卡回环时，选择对应的播放通道。使用 VB-CABLE 时，这里选 CABLE Input，在语音软件中选 CABLE Output。</p>

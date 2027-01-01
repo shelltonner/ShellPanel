@@ -108,6 +108,24 @@ body:has(dialog[open]) { overflow: hidden; }
 .modalBody :is(p,select) + :is(label,p,details), #network, details p { margin-top: 13px; }
 .modalBody .switch { gap: 9px; }
 input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: #3e8aff; }
+.hotkeyField { min-width: 0; margin: 18px 0 0; padding: 0; border: 0; }
+.hotkeyField legend { padding: 0; margin-bottom: 8px; font-weight: 500; color: #dce3ee; }
+.hotkeyMenu { display: grid; grid-template-columns: 1.6fr 1fr; gap: 10px; }
+#hotkeyMods { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+#hotkeyMods button { min-width: 0; padding: 0 5px; }
+#hotkeyMods button[aria-pressed=true] { color: #c4dfff; background: #233c62; border-color: var(--focus); }
+.hotkeyPreview { display: flex; align-items: center; gap: 10px; margin: 10px 0 6px; }
+#hotkeyValue { flex: 1; font: 600 15px/1.5 Consolas, monospace; color: #add1ff; overflow-wrap: anywhere; }
+#captureHotkey { color: #c4dfff; background: #213655; border-color: #34578a; }
+#captureHotkey:hover:enabled { background: #2a456e; }
+#hotkeyHint, .voiceNote { font-size: 13px; line-height: 1.6; }
+#hotkeyHint[data-state=error] { color: #ffb781; }
+#hotkeyHint[data-state=active] { color: #90c1ff; }
+@media (max-width: 415px) {
+  .hotkeyMenu { grid-template-columns: 1fr; gap: 8px; }
+  #hotkeyMods button { min-height: 39px; }
+  .modalBody:has(#voiceBox:not([hidden])) { padding-block: 13px; }
+}
 #qrImage { display: block; width: min(100%, 300px); height: auto; margin: 16px auto; image-rendering: pixelated; }
 #expires { text-align: center; }
 .wide { width: min(1120px, 96vw); }

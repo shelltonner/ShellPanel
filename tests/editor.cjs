@@ -13,6 +13,7 @@ const web = path.join(__dirname, '..', 'web');
 const failures = [];
 const totals = {save:0, pair:0, cancel:0, revoke:0};
 let stale = false;
+const capture = {starts:0, stops:0, lease:null, busy:false};
 const state = {
   revision:1, hotkey:'F8', voice:false, device:'', online:true, paired:false, connected:false, mic:'off',
   presets:[{name:'Desk', slots:[['TCPU'],[],[],[],['TCPU'],[],[],[],[],[]]}],
@@ -56,6 +57,18 @@ async function serve(req, res) {
   for await (const chunk of req) data += chunk;
   const body = JSON.parse(data);
   switch (route) {
+    case 'api/hotkey-capture':
+      assert.deepEqual(body, {});
+      if (capture.busy) return respond({error:'another editor is recording'}, 409);
+      assert.equal(capture.lease, null, 'overlapping captures');
+      capture.lease = String(++capture.starts).padStart(32, '0');
+      return respond({ok:true, lease:capture.lease});
+    case 'api/hotkey-release':
+      assert.ok(capture.lease, 'unexpected release');
+      assert.deepEqual(body, {lease:capture.lease});
+      capture.lease = null;
+      capture.stops++;
+      break;
     case 'api/save':
       if (stale) {
         state.revision++;
@@ -122,7 +135,8 @@ async function openBrowser(profile) {
   socket.onmessage = event => {
     const reply = JSON.parse(event.data);
     if (reply.method === 'Runtime.exceptionThrown') {
-      failures.push(Error(reply.params.exceptionDetails.exception.description));
+      const details = reply.params.exceptionDetails;
+      failures.push(Error(details.exception?.description || details.text));
     }
     if (!requests.has(reply.id)) return;
     const entry = requests.get(reply.id);
@@ -144,7 +158,7 @@ async function openBrowser(profile) {
   async function ui(fn) {
     const expression = '(' + fn.toString() + ')(id => document.getElementById(id))';
     const reply = await send('Runtime.evaluate', {expression, returnByValue:true, userGesture:true});
-    if (reply.exceptionDetails) throw Error(reply.exceptionDetails.exception.description);
+    if (reply.exceptionDetails) throw Error(reply.exceptionDetails.exception?.description || reply.exceptionDetails.text);
     return reply.result.value;
   }
   async function load(url) {
@@ -159,6 +173,104 @@ async function openBrowser(profile) {
   }
   return {send, ui, load, close};
 }
+async function exerciseHotkeys({ui, send, load}) {
+  const current = () => ui($ => $('hotkeyValue').textContent.replace(/\s/g, ''));
+  const recording = () => ui($ => $('captureHotkey').textContent.includes('取消'));
+  async function startCapture() {
+    await ui($ => $('captureHotkey').click());
+    await until(recording, 'capture ready');
+    assert.ok(capture.lease);
+  }
+  async function released() {
+    await until(async () => !capture.lease && !(await recording()), 'capture release');
+    assert.equal(capture.stops, capture.starts);
+    assert.equal(await ui($ => $('sheet').open), true);
+  }
+  async function press(key, code, windowsVirtualKeyCode, modifiers=0) {
+    const params = {key, code, windowsVirtualKeyCode, modifiers};
+    await send('Input.dispatchKeyEvent', {...params, type:'rawKeyDown'});
+    await send('Input.dispatchKeyEvent', {...params, type:'keyUp'});
+  }
+  await ui($ => $('openVoice').click());
+  assert.equal(await current(), 'F8');
+  assert.equal(await ui($ => $('enabled').checked || $('hotkey').disabled), false);
+  await ui($ => {
+    $('hotkey').value = 'F11';
+    $('hotkey').dispatchEvent(new Event('change', {bubbles:true}));
+  });
+  assert.equal(await current(), 'F11');
+  await ui($ => {
+    $('hotkeyMods').querySelector('[data-mod="Shift"]').click();
+    $('hotkeyMods').querySelector('[data-mod="Ctrl"]').click();
+  });
+  assert.equal(await current(), 'Ctrl+Shift+F11');
+  await ui($ => {
+    $('hotkey').value = 'F4';
+    $('hotkey').dispatchEvent(new Event('change', {bubbles:true}));
+    $('hotkeyMods').querySelector('[data-mod="Alt"]').click();
+    $('voiceBox').requestSubmit();
+  });
+  assert.equal(await ui($ => $('sheet').open), true, 'block the system close shortcut');
+  assert.equal(await ui($ => $('dirty').hidden), true);
+  await ui($ => $('voiceBox').querySelector('[data-close]').click());
+  assert.equal(await ui($ => $('dirty').hidden), true, 'cancel restores original settings');
+  await ui($ => $('openVoice').click());
+  assert.equal(await current(), 'F8');
+
+  capture.busy = true;
+  await ui($ => $('captureHotkey').click());
+  await until(() => ui($ => $('hotkeyHint').textContent.includes('another editor is recording')), 'capture refused');
+  assert.equal(await recording(), false);
+  assert.equal(capture.starts, 0);
+  capture.busy = false;
+
+  await startCapture();
+  await press('Escape', 'Escape', 27);
+  await released();
+  assert.equal(await current(), 'F8');
+  await startCapture();
+  await ui($ => $('captureHotkey').click());
+  await released();
+  assert.equal(await current(), 'F8');
+  await startCapture();
+  await ui(() => window.dispatchEvent(new Event('blur')));
+  await released();
+  assert.equal(await current(), 'F8');
+
+  await startCapture();
+  const space = {key:' ', code:'Space', windowsVirtualKeyCode:32};
+  await send('Input.dispatchKeyEvent', {...space, type:'rawKeyDown'});
+  await send('Input.dispatchKeyEvent', {...space, type:'rawKeyDown', autoRepeat:true});
+  await send('Input.dispatchKeyEvent', {...space, type:'keyUp'});
+  await released();
+  assert.equal(await ui($ => $('hotkey').value), 'Space', 'held key cannot restart capture');
+
+  await startCapture();
+  await press('F9', 'F9', 120);
+  await released();
+  assert.equal(await current(), 'F9');
+  await startCapture();
+  await press('Control', 'ControlLeft', 17, 2);
+  assert.equal(await recording(), true, 'a modifier alone cannot finish recording');
+  await press('V', 'KeyV', 86, 2|8); // CDP modifier bits for Ctrl and Shift.
+  await released();
+  assert.equal(await current(), 'Ctrl+Shift+V');
+  assert.equal(await ui($ => $('hotkey').value), 'V');
+  await ui($ => $('voiceBox').requestSubmit());
+  await until(() => ui($ => !$('sheet').open && !$('saveAll').disabled), 'hotkey in draft');
+  assert.equal(state.hotkey, 'F8');
+  assert.equal(totals.save, 1);
+  await ui($ => $('saveAll').click());
+  await until(() => ui($ => $('dirty').hidden), 'shortcut save');
+  assert.equal(state.hotkey, 'Ctrl+Shift+V');
+  assert.equal(state.voice, false);
+  await load('http://127.0.0.1:' + fixture.address().port + '/#fixture');
+  await ui($ => $('openVoice').click());
+  assert.equal(await current(), state.hotkey);
+  await ui($ => $('sheet').close());
+  console.log('Hotkey menu, keyboard capture, cancellation, mute, save and reload passed.');
+}
+
 async function exercise({ui, load, send}) {
   await load(pathToFileURL(path.join(web, 'index.html')).href);
   for (const width of [320,390,768,1024,1280,1440,1920]) {
@@ -247,6 +359,7 @@ async function exercise({ui, load, send}) {
   await until(() => ui($ => $('first').value === 'TGPU1' && $('dirty').hidden), 'reload after conflict');
   assert.deepEqual(totals, {save:1, pair:3, cancel:2, revoke:1});
   console.log('HTTP fixture, explicit save, QR lifecycle, revoke and stale revision passed.');
+  await exerciseHotkeys({ui, load, send});
 }
 
 const fixture = http.createServer((req, res) => serve(req, res).catch(error => {

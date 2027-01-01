@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Security.Authentication;
 using System.Text;
 using System.Threading;
+using System.Windows.Forms;
 
 internal static class Checks {
     static int count;
@@ -69,9 +70,78 @@ internal static class Checks {
         }
     }
     static int Main(string[] args){try{Run(args);return 0;}catch(Exception ex){Console.Error.WriteLine("Checks before error: "+count);for(;ex!=null;ex=ex.InnerException)Console.Error.WriteLine(ex.GetType().Name+" "+ex.Message);return 1;}}
+
+    static void ShortcutChecks() {
+        foreach(var input in new[]{"",null,"A+B","+A","Ctrl++V","Alt+Ctrl+T","Ctrl+Ctrl+V","Ctrl","Shift+",
+            "F0","F25","Escape","Meta+A","Space+Tab","Ctrl+Alt+Delete","Ctrl+Shift+Alt+Delete","Alt+F4",
+            "Ctrl+Alt+F4","Alt+Tab","Win+L","Shift+Win+L","ControlKey","a","A\n","Control+A","0x41"})
+            Invalid(()=>new TalkShortcut(input));
+        var pressed=new HashSet<Keys>();
+        Func<Keys,bool> down=pressed.Contains;
+        foreach(var pair in new Dictionary<string,Keys>{
+            {"F8",Keys.F8},{"A",Keys.A},{"V",Keys.V},{"F24",Keys.F24},{"Space",Keys.Space},
+            {"0",Keys.D0},{"9",Keys.D9},{"Num9",Keys.NumPad9},{"Minus",Keys.OemMinus},
+            {"PageDown",Keys.PageDown},{"Backquote",Keys.Oemtilde},{"NumAdd",Keys.Add}
+        }) {
+            var key=new TalkShortcut(pair.Key);
+            pressed.Clear();key.Update(down);pressed.Add(pair.Value);
+            Check(key.Update(down),"main key "+pair.Key);
+            pressed.Add(Keys.ControlKey);
+            Check(!key.Update(down),"extra modifier stops "+pair.Key);
+            pressed.Remove(Keys.ControlKey);
+            Check(!key.Update(down),"no implicit resume "+pair.Key);
+        }
+        var combo=new TalkShortcut("Ctrl+Shift+V");
+        pressed.Clear();pressed.Add(Keys.ControlKey);pressed.Add(Keys.ShiftKey);
+        Check(!combo.Update(down),"modifiers alone");
+        pressed.Add(Keys.V);
+        Check(combo.Update(down)&&combo.Update(down),"held combo");
+        pressed.Remove(Keys.ShiftKey);
+        Check(!combo.Update(down),"release modifier");
+        pressed.Add(Keys.ShiftKey);
+        Check(!combo.Update(down),"do not resume before main key is released");
+        pressed.Remove(Keys.V);combo.Update(down);pressed.Add(Keys.V);
+        Check(combo.Update(down),"next press");
+        combo.Reset();
+        Check(!combo.Update(down),"no held key activation at startup");
+        var win=new TalkShortcut("Ctrl+Alt+Shift+Win+F16");
+        pressed.Clear();win.Update(down);
+        pressed.UnionWith(new[]{Keys.ControlKey,Keys.Menu,Keys.ShiftKey,Keys.RWin,Keys.F16});
+        Check(win.Update(down),"right Windows modifier");
+        pressed.Remove(Keys.F16);Check(!win.Update(down),"main released");
+    }
+
+    static void VerifyCapture(Editor editor,MonitorState state) {
+        // Simulate a ready phone and a held key without opening any audio devices.
+        var config=(Settings)typeof(MonitorState).GetField("config",Private).GetValue(state);
+        config.voice=true;
+        state.SetConnection(true);
+        state.PhoneStatus(-2);
+        Func<Keys,bool> none=k=>false, f8=k=>k==Keys.F8;
+        state.SampleShortcut(none);state.SampleShortcut(f8);
+        Check(state.Frame().Contains("\"mic\":\"live\""),"simulate active key");
+        Call(editor,"/api/hotkey-capture",403,"",false);
+        var response=Call(editor,"/api/hotkey-capture",200,"{}");
+        string lease=Store.Decode<Dictionary<string,object>>(response)["lease"] as string;
+        Check(!String.IsNullOrEmpty(lease)&&state.Frame().Contains("\"talk\":0"),"recording interrupts talk");
+        Call(editor,"/api/hotkey-capture",409,"{}");
+        Call(editor,"/api/hotkey-release",409,"{\"lease\":\"unrelated\"}");
+        Call(editor,"/api/hotkey-release",400,"{}");
+        state.SampleShortcut(none);state.SampleShortcut(f8);
+        Check(state.Frame().Contains("\"talk\":0"),"old binding suppressed");
+        Call(editor,"/api/hotkey-release",200,Store.Json(new{lease=lease}));
+        state.SampleShortcut(f8);
+        Check(state.Frame().Contains("\"talk\":0"),"recorded key still held");
+        state.SampleShortcut(none);state.SampleShortcut(f8);
+        Check(state.Frame().Contains("\"mic\":\"live\""),"re-armed after release");
+        state.PhoneStatus(-3);state.PhoneStatus(-2);state.SampleShortcut(f8);
+        Check(state.Frame().Contains("\"talk\":0"),"mute stops and requires a fresh press");
+        state.SetConnection(false);config.voice=false;
+    }
     static void Run(string[] args){
         if(args.Length!=1||Directory.Exists(args[0]))throw new Exception("Test needs a new disposable profile");
         Store.Root=args[0];Program.Register();
+        ShortcutChecks();
         var data=Sensors.Parse("<id>TCPU</id><label>CPU</label><value>62,5</value>"+
           "<id>TGPU2</id><value>54</value><id>SGPU2UTI</id><value>30</value>"+
           "<id>TDIMMTS3</id><value>51</value><id>SNIC5ULRATE</id><value>2048</value>"+
@@ -97,6 +167,10 @@ internal static class Checks {
             Check(Call(editor,"/api/state",200).Contains("\"revision\":0"),"first use");
             Check(state.Frame().Contains("日常")&&state.Frame().Contains("游戏")&&state.Frame().Contains("散热"),"starter presets");
             Check(!state.Frame().Contains("模拟专用页"),"draft isolated");
+            VerifyCapture(editor,state);
+            draft.hotkey="Ctrl+Alt+Delete";
+            Call(editor,"/api/save",400,Store.Json(draft));
+            draft.hotkey="Ctrl+Shift+V";
             var json=Store.Json(draft);
             Call(editor,"/api/save",200,json);
             Check(state.Frame().Contains("模拟专用页"),"save pushed");
@@ -125,7 +199,20 @@ internal static class Checks {
             state.Sample(new List<Sensor>());
             Check(state.Frame().Contains("\"online\":false"),"disconnect clears readings");
         }
-        using(var state=new MonitorState(false))Check(state.Frame().Contains("模拟专用页"),"settings survived restart");
+        using(var state=new MonitorState(false)){
+            Check(state.Frame().Contains("模拟专用页"),"settings survived restart");
+            var saved=(Settings)typeof(MonitorState).GetField("config",Private).GetValue(state);
+            Check(saved.hotkey=="Ctrl+Shift+V","shortcut survived restart");
+            saved.voice=true;
+            state.SetConnection(true);state.PhoneStatus(-2);state.SampleShortcut(k=>false);
+            state.SampleShortcut(k=>k==Keys.V);
+            Check(state.Frame().Contains("\"talk\":0"),"no trigger on V alone");
+            state.SampleShortcut(k=>false);
+            state.SampleShortcut(k=>k==Keys.V||k==Keys.ShiftKey||k==Keys.ControlKey);
+            Check(state.Frame().Contains("\"mic\":\"live\""),"combo starts talk");
+            state.SampleShortcut(k=>k==Keys.V||k==Keys.ShiftKey);
+            Check(state.Frame().Contains("\"talk\":0"),"modifier release stops talk");
+        }
         var live=Sensors.Parse(Sensors.Read());
         Console.WriteLine("Windows checks: "+count+" passed. Local AIDA sample: "+live.Count+" numeric entries.");
     }
