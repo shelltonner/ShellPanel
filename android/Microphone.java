@@ -25,11 +25,10 @@ final class Microphone {
         this.output = output;
     }
 
-    synchronized boolean toggle() {
-        if (closed) return false;
-        gate.enable(!gate.enabled());
+    synchronized void standby(boolean controls, boolean granted, boolean muted) {
+        if (closed) return;
+        gate.standby(controls, granted, muted);
         if (!gate.enabled()) release();
-        return gate.enabled();
     }
 
     synchronized void close() {
@@ -57,7 +56,9 @@ final class Microphone {
         int talk = gate.update(key, "live".equals(state));
         if (talk == 0) {
             release();
-            return "ready";
+            // Reject a live command carried over from a previous foreground
+            // session. The desktop must clear its latch before we report ready.
+            return key == 0 && "ready".equals(state) ? "ready" : "off";
         }
         if (recorder == null) {
             try {

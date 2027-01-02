@@ -7,7 +7,7 @@
   const token = location.hash.slice(1);
   const sheet = $('sheet');
   const boxes = ['sensorForm', 'guideBox', 'supportBox', 'confirmBox', 'pairBox', 'voiceBox', 'sourceBox'];
-  const fields = ['presets', 'revision', 'voice', 'hotkey', 'device', 'aliases', 'fanMax'];
+  const fields = ['presets', 'revision', 'voice', 'hotkey', 'device', 'aliases', 'fanMax', 'netMax', 'talkMode', 'modeHotkey'];
 
   function settings(state) {
     return clone(Object.fromEntries(fields.map(key => [key, state[key]])));
@@ -39,7 +39,7 @@
     cooling[9] = ['FCPU', 'FGPU1'];
     let saved = {
       presets: [{name:'1', slots:defaults}, {name:'2', slots:games}, {name:'3', slots:cooling}],
-      aliases:{}, fanMax:{FCPU:2100},
+      aliases:{}, fanMax:{FCPU:2100}, netMax:{}, talkMode:'hold', modeHotkey:'',
       revision:1, hotkey:'F8', voice:false, device:''
     };
     return {
@@ -159,7 +159,7 @@
     $('dirty').hidden = !dirty;
     $('discard').disabled = !dirty || saving;
     $('saveAll').disabled = !dirty || saving || conflict || disconnected;
-    $('saveAll').title = demo ? '仅保存到本次演示' : '保存布局、显示名称、风扇标定和麦克风设置，刷新已配对的手机';
+    $('saveAll').title = demo ? '仅保存到本次演示' : '保存布局、显示名称、风扇标定、网速上限和麦克风设置，刷新已配对的手机';
   }
 
   function resetDraft() {
@@ -174,16 +174,26 @@
 
   // The same sensor shares its label and maximum across all presets.
   // Project the draft without mutating the sensor catalog.
-  function project(sensor, aliases, fanMax) {
+  function isNetworkRate(sensor) {
+    return sensor?.unit === 'MB/s' && /^SNIC[A-Z0-9_.:-]*RATE$/.test(sensor.id);
+  }
+
+  function project(sensor, aliases, fanMax, netMax = {}) {
     const id = sensor.id;
     const label = Object.hasOwn(aliases, id) ? aliases[id] : sensor.label || id;
+    if (isNetworkRate(sensor)) {
+      const rate = {...sensor, label};
+      if (netMax[id] > 0) rate.maxRate = netMax[id];
+      else delete rate.maxRate;
+      return rate;
+    }
     if (!sensor.needsMax || sensor.nativePercent) return {...sensor, label};
     const max = fanMax[id];
     const value = Number.isFinite(sensor.rpm) && Number.isInteger(max) && max > 0
       ? Math.min(100, Math.max(0, Math.round(1000 * sensor.rpm / max) / 10)) : null;
     return {...sensor, label, unit:'%', value};
   }
-  const projected = (state, config) => state.sensors.map(sensor => project(sensor, config.aliases, config.fanMax));
+  const projected = (state, config) => state.sensors.map(sensor => project(sensor, config.aliases, config.fanMax, config.netMax));
 
   function micState() {
     if (!live.voice) return 'off';
@@ -277,7 +287,8 @@
       const calibration = sensor && sensor.needsMax && !sensor.nativePercent;
       const pending = calibration && !draft.fanMax[sensor.id];
       configure.disabled = !lines[i];
-      configure.title = calibration ? '设置显示名称与额定最高转速' : '设置显示名称';
+      configure.title = calibration ? '设置显示名称与额定最高转速'
+        : isNetworkRate(sensor) ? '设置显示名称与曲线上限' : '设置显示名称';
       configure.setAttribute('aria-label', configure.title + (lines[i] ? ' · ' + lines[i] : ''));
       configure.classList.toggle('pending', !!pending);
       $(key + 'Value').textContent = pending ? '待标定' : lines[i]
@@ -287,9 +298,9 @@
     if (slot >= 4) {
       hint = !lines.length ? '选择监控项目后，这里会显示实时曲线。'
         : lines.length === 1 ? '只显示一条曲线。可再选一项进行对比。'
-        : selected[0] && selected[1] && selected[0].unit === selected[1].unit
-          ? '两条曲线使用相同刻度，可直接比较高低。'
-          : '两条曲线按各自单位缩放。交点仅表示图上位置相同。';
+        : selected[0] && selected[1] && selected[0].unit !== selected[1].unit
+          ? '两条曲线按各自单位缩放。交点仅表示图上位置相同。' : '';
+      if (selected.some(isNetworkRate)) hint = '点铅笔可分别设置上传和下载的曲线上限。';
     }
     if (selected.some(sensor => sensor && sensor.needsMax && !sensor.nativePercent && !draft.fanMax[sensor.id])) {
       hint = '点亮色铅笔，填写风扇额定最高转速后显示百分比。';
@@ -339,12 +350,16 @@
     $('alias').placeholder = label;
     $('fanBox').hidden = !sensor?.needsMax && !draft.fanMax[editingSensor];
     $('fanMax').value = draft.fanMax[editingSensor] || '';
+    $('netBox').hidden = !isNetworkRate(sensor) && !draft.netMax[editingSensor];
+    $('netMax').value = draft.netMax[editingSensor] || '';
     $('fanHelp').textContent = sensor?.nativePercent
       ? '当前优先读取硬件百分比。硬件未提供百分比时才会用此值换算。'
       : '按风扇型号查找最高转速。填写 1 至 100000 的整数，留空取消标定。';
-    openBox('sensorForm', $('fanBox').hidden ? '监控项目名称' : '风扇名称与标定');
+    openBox('sensorForm', !$('netBox').hidden ? '网速名称与上限'
+      : $('fanBox').hidden ? '监控项目名称' : '风扇名称与标定');
     sample();
-    ($('fanBox').hidden || $('fanMax').value ? $('alias') : $('fanMax')).select();
+    if (!$('netBox').hidden) $('netMax').select();
+    else ($('fanBox').hidden || $('fanMax').value ? $('alias') : $('fanMax')).select();
   }
 
   function sample() {
@@ -359,7 +374,7 @@
 
   $('firstEdit').onclick = () => editSensor(0);
   $('secondEdit').onclick = () => editSensor(1);
-  $('alias').oninput = $('fanMax').oninput = () => { modalError(''); sample(); };
+  $('alias').oninput = $('fanMax').oninput = $('netMax').oninput = () => { modalError(''); sample(); };
   $('sensorForm').onsubmit = event => {
     event.preventDefault();
     const id = editingSensor;
@@ -379,11 +394,20 @@
       $('fanMax').focus();
       return;
     }
-    if ((alias && !Object.hasOwn(draft.aliases, id) && Object.keys(draft.aliases).length >= 512) ||
-        (max && !Object.hasOwn(draft.fanMax, id) && Object.keys(draft.fanMax).length >= 512)) {
-      modalError('名称或风扇标定已达 512 项，请先清除不用的设置。');
+    const rate = $('netBox').hidden ? '' : $('netMax').value.trim();
+    if (rate && (!/^(?:\d+\.?\d*|\.\d+)$/.test(rate) || Number(rate) <= 0 || Number(rate) > 1000000)) {
+      modalError('曲线上限须为大于 0 且不超过 1000000 的数，留空可恢复自动缩放。');
+      $('netMax').focus();
       return;
     }
+    if ((rate && !Object.hasOwn(draft.netMax, id) && Object.keys(draft.netMax).length >= 512) ||
+        (alias && !Object.hasOwn(draft.aliases, id) && Object.keys(draft.aliases).length >= 512) ||
+        (max && !Object.hasOwn(draft.fanMax, id) && Object.keys(draft.fanMax).length >= 512)) {
+      modalError('名称、网速上限或风扇标定已达 512 项，请先清除不用的设置。');
+      return;
+    }
+    if (rate) draft.netMax[id] = Number(rate);
+    else delete draft.netMax[id];
     if (alias) draft.aliases[id] = alias;
     else delete draft.aliases[id];
     if (max) draft.fanMax[id] = Number(max);
@@ -451,6 +475,21 @@
   function accept(state, force = false) {
     state.aliases ??= {};
     state.fanMax ??= {};
+    state.netMax ??= {};
+    state.talkMode ||= 'hold';
+    state.modeHotkey ??= '';
+    // A global mode shortcut can update the saved mode while a different preset is being edited.
+    if (!force && live && state.revision !== live.revision && draft.revision === live.revision &&
+        state.talkMode !== live.talkMode && fields.every(key => key === 'revision' || key === 'talkMode' ||
+          JSON.stringify(live[key]) === JSON.stringify(state[key]))) {
+      const followMode = draft.talkMode === live.talkMode;
+      if (followMode && sheet.open && !$('voiceBox').hidden && $('talkMode').value === live.talkMode) {
+        $('talkMode').value = state.talkMode;
+      }
+      if (followMode) draft.talkMode = state.talkMode;
+      draft.revision = state.revision;
+      toast('SP 已切换为' + (state.talkMode === 'toggle' ? '点按说话' : '按住说话'));
+    }
     const replace = force || !live || (!changed() && !(sheet.open && (!$('sensorForm').hidden || !$('voiceBox').hidden)) &&
       (state.revision !== draft.revision || (state.revision === 0 && JSON.stringify(state.presets) !== JSON.stringify(draft.presets))));
     live = state;
@@ -566,9 +605,13 @@
     openBox('sourceBox', 'AIDA64 硬件监控');
   };
 
-  const hotkey = $('hotkey');
-  const recordButton = $('captureHotkey');
-  const modifierButtons = [...$('hotkeyMods').querySelectorAll('button')];
+  function keyControls(select, mods, preview, button, hint) {
+    return {select:$(select), mods:[...$(mods).querySelectorAll('button')],
+      preview:$(preview), button:$(button), hint:$(hint)};
+  }
+  const talkKeys = keyControls('hotkey','hotkeyMods','hotkeyValue','captureHotkey','hotkeyHint');
+  const modeKeys = keyControls('modeHotkey','modeMods','modeValue','captureMode','modeHint');
+  const shortcuts = [talkKeys, modeKeys];
   const labels = {
     Space:'空格', Enter:'回车', Backspace:'退格', PageUp:'Page Up', PageDown:'Page Down',
     Left:'←', Right:'→', Up:'↑', Down:'↓', CapsLock:'Caps Lock', ScrollLock:'Scroll Lock',
@@ -582,7 +625,8 @@
       const group = document.createElement('optgroup');
       group.label = name;
       for (const key of items) group.append(new Option(labels[key] || key, key));
-      hotkey.append(group);
+      talkKeys.select.append(group);
+      modeKeys.select.append(group.cloneNode(true));
     };
     addGroup('功能键', Array.from({length:24}, (_,i) => 'F' + (i + 1)));
     addGroup('字母', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
@@ -596,9 +640,10 @@
     addGroup('标点', ['Minus','Equal','BracketLeft','BracketRight','Backslash','Semicolon','Quote','Comma','Period','Slash','Backquote']);
   }
 
-  function selectedKeys() {
-    return modifierButtons.filter(b => b.getAttribute('aria-pressed') === 'true')
-      .map(b => b.dataset.mod).concat(hotkey.value);
+  function selectedKeys(field) {
+    if (!field.select.value) return [];
+    return field.mods.filter(b => b.getAttribute('aria-pressed') === 'true')
+      .map(b => b.dataset.mod).concat(field.select.value);
   }
 
   function reservedHotkey(keys) {
@@ -607,33 +652,41 @@
       (main === 'Delete' && keys.includes('Ctrl')))) || (keys.includes('Win') && main === 'L');
   }
 
-  function keyHint(message, state = '') {
-    $('hotkeyHint').dataset.state = state;
-    $('hotkeyHint').textContent = message;
+  function keyHint(field, message, state = '') {
+    field.hint.dataset.state = state;
+    field.hint.textContent = message;
   }
 
-  function showHotkey() {
-    const keys = selectedKeys();
-    $('hotkeyValue').textContent = keys.map(key => labels[key] || key).join(' + ');
-    if (reservedHotkey(keys)) keyHint('该组合由系统占用，请换一个快捷键。', 'error');
-    else keyHint(keys.length === 1 ? '只选主键即可使用单键，也可以点选多个修饰键。' :
+  function showHotkey(field) {
+    const keys = selectedKeys(field);
+    field.preview.textContent = keys.length ? keys.map(key => labels[key] || key).join(' + ') : '未设置';
+    if (reservedHotkey(keys)) keyHint(field, '该组合由系统占用，请换一个快捷键。', 'error');
+    else if (field === modeKeys) keyHint(field, '可选，切换方式时将停止当前传音。');
+    else keyHint(field, keys.length === 1 ? '只选主键即可使用单键，也可以点选多个修饰键。' :
       '系统或浏览器可能占用组合键。若录入失败，请用上方菜单选择。');
   }
 
-  function setHotkey(keys) {
-    for (const button of modifierButtons) {
+  function setHotkey(field, keys) {
+    for (const button of field.mods) {
       button.setAttribute('aria-pressed', String(keys.includes(button.dataset.mod)));
     }
-    hotkey.value = keys[keys.length - 1];
-    showHotkey();
+    field.select.value = keys[keys.length - 1];
+    showHotkey(field);
   }
-  for (const button of modifierButtons) {
-    button.onclick = () => {
-      button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
-      showHotkey();
+  for (const field of shortcuts) {
+    for (const button of field.mods) {
+      button.onclick = () => {
+        button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
+        showHotkey(field);
+      };
+    }
+    field.select.onchange = () => {
+      if (!field.select.value) setHotkey(field, ['']);
+      else showHotkey(field);
     };
+    field.button.onclick = () => startCapture(field);
+    field.button.addEventListener('blur', () => stopCapture('焦点已移开，已取消录入。'));
   }
-  hotkey.onchange = showHotkey;
 
   const keyCodes = {
     ArrowUp:'Up', ArrowDown:'Down', ArrowLeft:'Left', ArrowRight:'Right',
@@ -651,8 +704,16 @@
   let capture = null;
   function release(lease) {
     if (!demo) api('hotkey-release', {lease}).catch(() => {
-      toast('电脑端暂时未响应，按住说话会在几秒后自动恢复。');
+      toast('电脑端暂时未响应，语音快捷键会在几秒后自动恢复。');
     });
+  }
+
+  function captureControls(active) {
+    $('voiceBox').querySelector('.primary').disabled = !!active;
+    for (const field of shortcuts) {
+      for (const control of [...field.mods, field.select]) control.disabled = !!active;
+      field.button.disabled = !!active && field !== active;
+    }
   }
 
   function stopCapture(message, state) {
@@ -661,12 +722,11 @@
     capture = null;
     clearTimeout(session.timer);
     window.removeEventListener('keydown', recordKey, true);
-    recordButton.textContent = '按键录入';
-    $('voiceBox').querySelector('.primary').disabled = false;
-    for (const control of [...modifierButtons, hotkey]) control.disabled = false;
+    session.field.button.textContent = '按键录入';
+    captureControls(null);
     if (session.ready) release(session.lease);
-    showHotkey();
-    if (message) keyHint(message, state);
+    showHotkey(session.field);
+    if (message) keyHint(session.field, message, state);
   }
 
   // Hold the captured key away from the focused button and browser until keyup.
@@ -700,7 +760,7 @@
     }
     if (event.repeat || event.isComposing || event.keyCode === 229) return;
     if (!capture.ready) {
-      keyHint('正在暂停按住说话，请等提示后重新按键。', 'active');
+      keyHint(capture.field, '正在暂停语音快捷键，请等提示后重新按键。', 'active');
       return;
     }
     if (performance.now() >= capture.deadline) {
@@ -709,12 +769,13 @@
     }
     const key = mainKey(event.code || '');
     const flags = {Ctrl:event.ctrlKey, Alt:event.altKey, Shift:event.shiftKey, Win:event.metaKey};
-    const mods = modifierButtons.map(button => button.dataset.mod).filter(mod => flags[mod]);
-    if (modifierButtons.some(b => b.dataset.mod === key)) {
-      keyHint('请再按一个主键，例如 V 或 F8。按 Esc 取消。', 'active');
+    const field = capture.field;
+    const mods = field.mods.map(button => button.dataset.mod).filter(mod => flags[mod]);
+    if (field.mods.some(b => b.dataset.mod === key)) {
+      keyHint(field, '请再按一个主键，例如 V 或 F8。按 Esc 取消。', 'active');
       return;
     }
-    if (![...hotkey.options].some(option => option.value === key)) {
+    if (![...field.select.options].some(option => option.value === key)) {
       stopCapture('暂不支持此按键，请从菜单选择。', 'error');
       return;
     }
@@ -723,22 +784,22 @@
       stopCapture('该组合由系统占用，请换一个快捷键。', 'error');
       return;
     }
-    setHotkey(keys);
-    stopCapture('已录入，点击「加入草稿」后再保存预设。');
+    setHotkey(field, keys);
+    stopCapture('已录入，点击「加入草稿」后再保存并同步预设。');
   }
 
-  recordButton.onclick = async () => {
+  async function startCapture(field) {
     if (capture) { stopCapture('已取消录入，保留原快捷键。'); return; }
-    const session = {ready:false, deadline:performance.now() + 8000};
+    const recordButton = field.button;
+    const session = {field, ready:false, deadline:performance.now() + 8000};
     capture = session;
     modalError('');
     recordButton.focus();
     recordButton.textContent = '准备中…';
-    $('voiceBox').querySelector('.primary').disabled = true;
-    for (const control of [...modifierButtons, hotkey]) control.disabled = true;
+    captureControls(field);
     window.addEventListener('keydown', recordKey, true);
     session.timer = setTimeout(() => stopCapture('录入超时，请重新录入。'), 8000);
-    keyHint('正在暂停按住说话，请稍候。', 'active');
+    keyHint(field, '正在暂停语音快捷键，请稍候。', 'active');
     try {
       const reply = demo ? {ok:true} : await api('hotkey-capture', {});
       if (!reply || reply.ok !== true) throw new Error('录入准备失败，请重试。');
@@ -747,12 +808,11 @@
       session.lease = reply.lease;
       session.ready = true;
       recordButton.textContent = '取消录入';
-      keyHint('请按下单键或组合键，例如 Ctrl + Shift + V。按 Esc 取消。', 'active');
+      keyHint(field, '请按下单键或组合键，例如 Ctrl + Shift + V。按 Esc 取消。', 'active');
     } catch (error) {
       if (session === capture) stopCapture(error.message, 'error');
     }
-  };
-  recordButton.addEventListener('blur', () => stopCapture('焦点已移开，已取消录入。'));
+  }
   window.addEventListener('blur', () => stopCapture('窗口失去焦点，已取消录入。'));
   document.addEventListener('visibilitychange', () => { if (document.hidden) stopCapture(); });
   sheet.addEventListener('click', event => {
@@ -768,6 +828,7 @@
   sheet.addEventListener('close', () => { if (!sheet.open) stopCapture(); });
 
   const talkLabels = new Map([
+    ['modeError', '切换模式未保存，请检查磁盘'],
     ['pressed', '已识别按键，等待手机'],
     ['capturing', '手机已启动，等待音频'],
     ['audio', '已接收音频'],
@@ -778,18 +839,23 @@
   ]);
   function updateTalkResult(enabled) {
     const {talkStatus, talkMs} = live;
-    const label = !demo && !disconnected && live.connected && live.voice && enabled && talkLabels.get(talkStatus);
+    const toggled = live.talkMode === 'toggle';
+    const label = !demo && !disconnected && live.voice && enabled &&
+      (live.connected || talkStatus === 'modeError') && talkLabels.get(talkStatus);
     const ended = ['released', 'short', 'interrupted', 'outputError'].includes(talkStatus);
-    const elapsed = ended && Number.isSafeInteger(talkMs) && talkMs >= 0 ? ' · 按住 ' + talkMs + ' 毫秒' : '';
+    const elapsed = ended && Number.isSafeInteger(talkMs) && talkMs >= 0
+      ? (toggled ? ' · 传音 ' : ' · 按住 ') + talkMs + ' 毫秒' : '';
     const result = $('talkResult');
-    const message = label ? '最近一次 · ' + label + elapsed : '';
+    const summary = toggled && label ? label.replace('已松键', '已停止').replace('请松键重试', '请重新按键') : label;
+    const message = summary ? '最近一次 · ' + summary + elapsed : '';
     result.hidden = !message;
     if (result.textContent !== message) result.textContent = message;
   }
 
   function updateVoiceDevices() {
     const mode = {shared:'同键监听', raw:'原始输入', poll:'兼容轮询'}[live.inputMode] || '未待命';
-    $('inputMode').textContent = '当前按键状态 · ' + (disconnected ? '未待命' : mode);
+    $('inputMode').textContent = '当前按键状态 · ' + (disconnected ? '未待命' : mode)
+      + (live.modeHotkey && !disconnected ? ' · ' + (live.talkMode === 'toggle' ? '点按说话' : '按住说话') : '');
 
     const devices = $('device');
     const enabled = $('enabled').checked;
@@ -810,7 +876,9 @@
     $('enabled').checked = draft.voice;
     $('device').replaceChildren(new Option(draft.device, draft.device));
     delete $('device').dataset.list;
-    setHotkey(draft.hotkey.split('+'));
+    $('talkMode').value = draft.talkMode;
+    setHotkey(talkKeys, draft.hotkey.split('+'));
+    setHotkey(modeKeys, draft.modeHotkey.split('+'));
     updateVoiceDevices();
     openBox('voiceBox', '手机麦克风');
   };
@@ -818,10 +886,18 @@
   $('voiceBox').onsubmit = event => {
     event.preventDefault();
     if (capture) return;
-    const keys = selectedKeys();
-    if (reservedHotkey(keys)) {
-      keyHint('该组合由系统占用，请换一个快捷键。', 'error');
-      hotkey.focus();
+    for (const field of shortcuts) {
+      if (reservedHotkey(selectedKeys(field))) {
+        field.select.focus();
+        keyHint(field, '该组合由系统占用，请换一个快捷键。', 'error');
+        return;
+      }
+    }
+    const talkKey = selectedKeys(talkKeys).join('+');
+    const modeKey = selectedKeys(modeKeys).join('+');
+    if (!talkKey || talkKey === modeKey) {
+      modalError('请为传音和切换方式设置不同的快捷键。');
+      modeKeys.select.focus();
       return;
     }
     const device = $('device').value;
@@ -831,10 +907,12 @@
     }
     draft.voice = $('enabled').checked;
     draft.device = device;
-    draft.hotkey = keys.join('+');
+    draft.hotkey = talkKey;
+    draft.modeHotkey = modeKey;
+    draft.talkMode = $('talkMode').value;
     sheet.close();
     reflectChanges();
-    if (changed()) toast('点击「保存预设」后，麦克风设置一同生效');
+    if (changed()) toast('点击「保存并同步预设」后，麦克风设置一同生效');
   };
 
   // Keep the QR only in the open dialog. Cancel a pending offer even if its reply arrived late.

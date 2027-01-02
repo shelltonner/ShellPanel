@@ -32,7 +32,9 @@ async function checkPhone(page) {
   });
   await page.goto(pathToFileURL(path.resolve(__dirname,'../web/phone.html')).href);
   assert(await waiting.isVisible());
-  assert(await page.locator('#voiceWarning').isHidden());
+  assert.equal(await waiting.locator('button').count(),1);
+  assert.equal(await waiting.locator('#reason').textContent(),'正在等待重连...');
+  assert(!/麦克风/.test(await waiting.textContent()));
   const power = (mode, seconds=0) => page.evaluate(([m,s]) => window.powerState(m,s), [mode,seconds]);
   const powerHint = page.locator('#powerHint');
   const settings = page.locator('#settings');
@@ -41,7 +43,7 @@ async function checkPhone(page) {
   await power('normal');
   assert.equal(await powerHint.textContent(), '普通模式 · 前台常亮');
   await power('dedicated',30);
-  assert.match(await powerHint.textContent(),/按系统设置息屏/);
+  assert.match(await powerHint.textContent(),/按系统息屏时间息屏/);
   assert.doesNotMatch(await powerHint.textContent(),/秒后|30/);
   await power('dedicated',true);
   assert.match(await powerHint.textContent(), /等待电脑启动/);
@@ -49,7 +51,7 @@ async function checkPhone(page) {
   assert.match(await powerHint.textContent(), /已锁屏.*等待电脑启动/);
   assert(await settings.isHidden());
   await power('dedicated',0);
-  assert.match(await powerHint.textContent(),/按系统设置息屏/);
+  assert.match(await powerHint.textContent(),/按系统息屏时间息屏/);
   await power('locked');
   assert(await settings.isHidden());
   await settings.evaluate(button => button.click());
@@ -66,13 +68,18 @@ async function checkPhone(page) {
   const hint = page.locator('#hint');
   const mic = page.locator('#microphone');
   assert(await hint.isHidden(), 'No onboarding or preset strip covers the graphs');
-  const voiceWarning = page.locator('#voiceWarning');
   assert(await mic.isHidden(), 'A disabled microphone has no hit target');
   await page.touchscreen.tap(621,39);
   assert.deepEqual(await page.evaluate(() => window.actions),[]);
   frame.voice = true;
   await feed();
   assert.match(await mic.getAttribute('aria-label'), /连接/);
+  for (const state of ['disconnected','muted','live']) {
+    await page.evaluate(([f,mic]) => window.receive({...f,mic}),[frame,state]);
+    assert(await mic.isVisible());
+    await mic.evaluate(button => button.click());
+    assert.deepEqual(await page.evaluate(() => window.actions.splice(0)),['mic'],state);
+  }
   frame.mic = 'ready';
   await feed();
   await page.touchscreen.tap(621,39);
@@ -100,6 +107,10 @@ async function checkPhone(page) {
   await page.mouse.down();
   await page.clock.fastForward(2400);
   assert(await hint.isVisible());
+  const holdColors = () => hint.evaluate(node => [
+    getComputedStyle(node).borderTopColor, getComputedStyle(node.querySelector('span')).backgroundColor
+  ]);
+  assert.deepEqual(await holdColors(), ['rgb(134, 239, 173)','rgb(228, 237, 133)']);
   assert.deepEqual(await page.evaluate(() => window.actions),['mic']);
   await feed();
   await page.clock.fastForward(620);
@@ -179,6 +190,8 @@ async function checkPhone(page) {
     assert.equal(await page.evaluate(() => localStorage.getItem('theme')), String(expected));
   }
   assert.deepEqual(await page.evaluate(() => window.themes),[0,1,2,3,4,0]);
+  await page.evaluate(() => window.setTheme(2));
+  assert.deepEqual(await holdColors(), ['rgb(255, 255, 255)','rgb(255, 255, 255)']);
   await page.evaluate(() => { window.setTheme(3); window.setTheme(-1); window.setTheme(100); });
   assert.equal(await page.evaluate(() => localStorage.getItem('theme')),'3');
 
@@ -186,14 +199,16 @@ async function checkPhone(page) {
   assert(await waiting.isHidden(), 'AIDA64 unavailable while LAN remains connected');
   await page.evaluate(() => window.receive({online:false,presets:[],sensors:[]}));
   assert(await waiting.isVisible());
-  assert(await voiceWarning.isVisible(), 'While disconnected, a previously enabled microphone shows its real status');
   await power('locked');
-  assert(await voiceWarning.isHidden());
+  assert(await settings.isHidden());
   await power('dedicated',28);
-  assert(await voiceWarning.isVisible());
   assert.match(await page.locator('#reason').textContent(),/等待重连/);
   assert(await powerHint.isVisible());
   assert.doesNotMatch(await powerHint.textContent(),/秒后|28/);
+  const buttonRect = await settings.boundingBox();
+  const powerRect = await powerHint.boundingBox();
+  assert(buttonRect.y >= powerRect.y + powerRect.height);
+  assert(Math.abs(buttonRect.x + buttonRect.width/2 - page.viewportSize().width/2) < 1);
   await settings.tap();
   assert.deepEqual(await page.evaluate(() => window.actions),['mic','settings','mic','settings']);
   await feed();
@@ -205,7 +220,8 @@ async function checkPhone(page) {
     window.receive({...f,voice:false,mic:'live'});
     window.receive(null);
   },frame);
-  assert(await voiceWarning.isHidden(), 'Disabled voice stays invisible on the waiting page');
+  assert(await waiting.isVisible());
+  assert(!/麦克风/.test(await waiting.textContent()));
   await page.reload();
   assert.deepEqual(await page.evaluate(() => window.themes),[3],'A restart restores the selected palette');
 
@@ -286,21 +302,68 @@ async function checkRenderer(page) {
   assert.deepEqual(results.events,[4,0,1,2,3,4,5,6,7,8,9,'mute','theme']);
 }
 
+async function checkNetworkAndReadings(page) {
+  const result = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    const panel = ShellPanel.create(canvas);
+    const ctx = canvas.getContext('2d');
+    const tips = [], labels = [];
+    const arc = ctx.arc.bind(ctx), text = ctx.fillText.bind(ctx);
+    ctx.arc = (x,y,r,...rest) => {
+      if (r===4.5 && x===698) tips.push(y);
+      arc(x,y,r,...rest);
+    };
+    ctx.fillText = (...args) => { labels.push(args[0]); text(...args); };
+    const preset = {slots:[['U'],[],['D'],[],['U','D']]};
+    let at = Date.now();
+    async function read(upload,download,maxUp,maxDown) {
+      tips.length = labels.length = 0;
+      panel.update(preset,[
+        {id:'U',label:'上传',unit:'MB/s',value:upload,maxRate:maxUp},
+        {id:'D',label:'下载',unit:'MB/s',value:download,maxRate:maxDown}
+      ],{at:at+=500,online:true});
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+      return {tips:tips.slice(),labels:labels.slice()};
+    }
+    const equal = await read(5,50,10,100);
+    const clamped = await read(15,0,10,100);
+    const independent = await read(5,25,10,100);
+    preset.slots[1]=['U'];
+    const reset = await read(5,25,null,-1);
+    const mixed = await read(5,25,5,null);
+    panel.destroy();
+    return {equal,clamped,independent,reset,mixed};
+  });
+  assert(!result.equal.labels.includes('+') && !result.equal.labels.includes('/'));
+  assert.equal(result.reset.labels.filter(label=>label==='/').length,2);
+  const [top,bottom] = result.clamped.tips;
+  assert(top < bottom);
+  assert.deepEqual(result.equal.tips,[(top+bottom)/2,(top+bottom)/2]);
+  assert(result.clamped.labels.includes('15.0 MB/s'), 'Clipping the curve retains the measured reading');
+  assert.deepEqual(result.independent.tips,[(top+bottom)/2,bottom-(bottom-top)/4]);
+  assert(result.reset.tips[0]>result.reset.tips[1], 'Invalid maxima fall back to the shared auto scale');
+  assert.deepEqual(result.mixed.tips,[top,result.reset.tips[1]]);
+}
+
 async function checkAudioAndPalettes(page) {
   const result = await page.evaluate(async () => {
     const canvas = document.createElement('canvas');
     const panel = ShellPanel.create(canvas);
     const ctx = canvas.getContext('2d');
     const words = [], bars = [], palette = [], patterns = [], inks = [];
-    const guides = [], curves = [], flat = [], borders = [];
+    const guides = [], curves = [], fills = [], borders = [];
     const rounded = ctx.roundRect.bind(ctx);
     const red = [];
     ctx.roundRect = (...args) => { borders.push(args); rounded(...args); };
     const text = ctx.fillText.bind(ctx), line = ctx.lineTo.bind(ctx), stroke = ctx.stroke.bind(ctx);
+    const fill = ctx.fill.bind(ctx);
+    ctx.fill = () => {
+      if (ctx.getTransform().e === 1080) fills.push(ctx.fillStyle);
+      fill();
+    };
     ctx.fillText = (...args) => { words.push(args[0]); inks.push(ctx.fillStyle); text(...args); };
     ctx.lineTo = (x,y) => {
       if (x >= 50 && x <= 327 && ctx.getTransform().e === 1080 && y > 0) bars.push(y);
-      if (ctx.getTransform().e === 1080 && x === 327 && y === 0) flat.push(x);
       line(x,y);
     };
     ctx.stroke = () => {
@@ -315,10 +378,10 @@ async function checkAudioAndPalettes(page) {
     const data = [{id:'A',label:'CPU',unit:'%',value:55},{id:'B',label:'风扇',unit:'%',value:42}];
     let at = Date.now();
     async function sample(mic,level,theme=0,sensors=data) {
-      words.length = bars.length = patterns.length = guides.length = curves.length = flat.length = 0;
+      words.length = bars.length = patterns.length = guides.length = curves.length = fills.length = 0;
       panel.update(preset,sensors,{mic,level,at:at+=500,online:true,theme});
       await new Promise(resolve=>requestAnimationFrame(resolve));
-      return {words:words.slice(),bars:bars.slice(),patterns:patterns.slice(),guides:guides.slice(),curves:curves.slice(),flat:flat.slice()};
+      return {words:words.slice(),bars:bars.slice(),patterns:patterns.slice(),guides:guides.slice(),curves:curves.slice(),fills:fills.slice()};
     }
     const off = await sample('off');
     const missing = await sample('disconnected');
@@ -326,6 +389,7 @@ async function checkAudioAndPalettes(page) {
     const ready = await sample('ready');
     const live = await sample('live',0.25);
     const quiet = await sample('live',0);
+    bars.length = 0;
     panel.level(1.5);
     panel.level(-1);
     panel.level(NaN);
@@ -336,7 +400,7 @@ async function checkAudioAndPalettes(page) {
     for(let i=0;i<5;i++){
       inks.length = 0;
       const standby = await sample('ready',0,i);
-      if (standby.flat.length !== 1 || standby.bars.length) throw Error('standby level must be flat');
+      if (standby.bars.length !== 31 || standby.bars.some(value=>value!==3)) throw Error('standby level must be flat');
       await sample('muted',0,i);
       await sample('live',0.25,i);
       await sample('disconnected',0,i);
@@ -345,7 +409,7 @@ async function checkAudioAndPalettes(page) {
         // Chrome may use RGB subpixel antialiasing on opaque canvases.
         // Check the actual paint inks independently of the display driver.
         for (const ink of inks) {
-          if (!/^#([0-9a-f]{2})\1\1$/i.test(ink)) throw Error('chromatic ink in monochrome mode: '+ink);
+          if (!['#000000','#999999','#ffffff'].includes(ink)) throw Error('unexpected monochrome ink: '+ink);
         }
       }
     }
@@ -357,18 +421,22 @@ async function checkAudioAndPalettes(page) {
     panel.destroy();
     return {off,missing,muted,ready,live,quiet,legacy,mono,palette};
   });
-  assert(!result.off.words.some(t=>/麦克风/.test(t)));
-  assert(result.missing.words.includes('麦克风未连接'));
-  assert(result.muted.words.includes('麦克风静音'));
-  assert(result.ready.words.includes('麦克风待命'));
-  assert(!result.live.words.some(t=>/麦克风|正在传音/.test(t)));
-  assert.deepEqual(result.live.bars,[18], 'A measured 25% peak gives an 18-unit bar');
-  assert(result.quiet.words.includes('麦克风待命'));
-  assert(!result.quiet.bars.length);
+  assert.equal(result.off.bars.length,0);
+  assert(!result.ready.words.includes('+'));
+  assert.equal(result.ready.words.filter(word=>word==='/').length,1);
+  for (const state of [result.ready,result.muted,result.missing,result.live,result.quiet]) {
+    assert(!state.words.some(word=>/麦克风/.test(word)));
+    assert.equal(state.bars.length,31);
+  }
+  assert(!result.ready.fills.length);
+  assert(result.ready.bars.every(peak => peak===3));
+  assert.deepEqual(result.live.bars.slice(-2),[3,19], 'Only the measured peak adds height above standby');
+  assert.deepEqual(result.quiet.bars.slice(-2),[19,3], 'A silent capture interval adds no fake peak');
+  assert(result.quiet.fills.length, 'A filled microphone still signals active capture during silence');
   assert(result.ready.words.includes('42%'));
   assert(!result.legacy.words.some(t=>/RPM|1600/.test(t)));
   assert(result.mono.patterns.length >= 2 && result.mono.patterns.every(pattern=>pattern.length===0));
-  assert.deepEqual(result.mono.curves,['#ffffff','#b5b5b5']);
+  assert.deepEqual(result.mono.curves,['#ffffff','#999999']);
   assert(result.mono.guides.some(pattern=>pattern.join() === '11,9'));
   assert.equal(new Set(result.palette).size,5);
 }
@@ -384,9 +452,10 @@ async function main() {
     });
     await checkPhone(page);
     await checkRenderer(page);
+    await checkNetworkAndReadings(page);
     await checkAudioAndPalettes(page);
     assert.deepEqual(errors,[]);
-    console.log('ShellPanel display: full-bleed layouts, input guards, five themes, live levels, hit testing, history and disconnect passed');
+    console.log('ShellPanel display: full-bleed layouts, input guards, five themes, live levels, hit testing, independent network limits, history and disconnect passed');
   } finally {
     await browser.close();
   }

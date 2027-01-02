@@ -22,7 +22,9 @@ const state = {
     {id:'TCPU', label:'CPU', unit:'°C', value:50},
     {id:'TGPU1', label:'<img src=x>', unit:'°C', value:39},
     {id:'FCPU', label:'CPU 风扇', unit:'%', value:null, needsMax:true, rpm:1200},
-    {id:'FGPU1', label:'GPU 风扇', unit:'%', value:31, needsMax:true, nativePercent:true, rpm:1900}
+    {id:'FGPU1', label:'GPU 风扇', unit:'%', value:31, needsMax:true, nativePercent:true, rpm:1900},
+    {id:'SNIC1ULRATE', label:'上传', unit:'MB/s', value:7},
+    {id:'SNIC1DLRATE', label:'下载', unit:'MB/s', value:84}
   ]
 };
 
@@ -78,7 +80,7 @@ async function serve(req, res) {
         stale = false;
         return respond({error:'edit conflict'}, 409);
       }
-      assert.deepEqual(Object.keys(body).sort(), ['aliases','device','fanMax','hotkey','presets','revision','voice']);
+      assert.deepEqual(Object.keys(body).sort(), ['aliases','device','fanMax','hotkey','modeHotkey','netMax','presets','revision','talkMode','voice']);
       assert.equal(body.revision, state.revision);
       totals.save++;
       Object.assign(state, body);
@@ -264,6 +266,24 @@ async function exerciseHotkeys({ui, send, load}) {
   await released();
   assert.equal(await current(), 'Ctrl+Shift+V');
   assert.equal(await ui($ => $('hotkey').value), 'V');
+  await ui($ => {
+    if ($('modeHotkey').value || $('talkMode').value !== 'hold') throw Error('legacy settings');
+    $('talkMode').value = 'toggle';
+    $('modeHotkey').value = 'V';
+    $('modeHotkey').dispatchEvent(new Event('change'));
+    $('modeMods').querySelector('[data-mod="Ctrl"]').click();
+    $('modeMods').querySelector('[data-mod="Shift"]').click();
+    $('voiceBox').requestSubmit();
+    if (!$('sheet').open || $('modalError').hidden) throw Error('shortcut conflict');
+    $('modeMods').querySelector('[data-mod="Shift"]').click();
+    if ($('modeValue').textContent !== 'Ctrl + V') throw Error('mode menu');
+    $('captureMode').click();
+  });
+  await until(() => ui($ => $('captureMode').textContent.includes('取消')), 'mode capture ready');
+  await press('F10', 'F10', 121);
+  await released();
+  assert.equal(await ui($ => $('modeValue').textContent), 'F10');
+  assert.equal(await current(), 'Ctrl+Shift+V', 'mode capture preserves talk shortcut');
   await ui($ => $('voiceBox').requestSubmit());
   await until(() => ui($ => !$('sheet').open && !$('saveAll').disabled), 'hotkey in draft');
   assert.equal(state.hotkey, 'F8');
@@ -271,22 +291,37 @@ async function exerciseHotkeys({ui, send, load}) {
   await ui($ => $('saveAll').click());
   await until(() => ui($ => $('dirty').hidden), 'shortcut save');
   assert.equal(state.hotkey, 'Ctrl+Shift+V');
+  assert.equal(state.modeHotkey, 'F10');
+  assert.equal(state.talkMode, 'toggle');
   assert.equal(state.voice, false);
   await load('http://127.0.0.1:' + fixture.address().port + '/#fixture');
   await ui($ => $('openVoice').click());
   assert.equal(await current(), state.hotkey);
-  await ui($ => $('sheet').close());
+  assert.equal(await ui($ => $('modeHotkey').value), 'F10');
+  assert.equal(await ui($ => $('talkMode').value), 'toggle');
+  await ui($ => {
+    $('sheet').close();
+    $('create').click();
+    $('openVoice').click();
+  });
+  state.talkMode = 'hold';
+  state.revision++;
+  await until(() => ui($ => $('talkMode').value === 'hold'), 'mode switch during draft');
+  assert.ok(await ui($ => $('error').hidden && !$('dirty').hidden && !$('saveAll').disabled && $('pages').children.length === 2));
+  await ui($ => { $('sheet').close(); $('discard').click(); });
   console.log('Hotkey menu, keyboard capture, cancellation, mute, save and reload passed.');
 }
 
 async function exerciseTalkStatus({ui}) {
-  Object.assign(state, {paired:true, connected:true, voice:true, device:'Demo', inputMode:'shared', mic:'ready'});
+  Object.assign(state, {paired:true, connected:true, voice:true, device:'Demo', inputMode:'shared', mic:'ready', modeHotkey:''});
   state.revision++;
   await until(() => ui($ => $('micStatus').textContent === '麦克风待命'), 'ready for speech');
   await ui($ => $('openVoice').click());
   const result = () => ui($ => $('talkResult').hidden ? '' : $('talkResult').textContent);
   assert.equal(await result(), '', 'older servers omit diagnostics');
   assert.equal(await ui($ => $('inputMode').textContent), '当前按键状态 · 同键监听');
+  state.talkStatus = 'modeError';
+  await until(async () => (await result()).includes('切换模式未保存'), 'mode persistence failure');
   for (const [status, message] of [
     ['pressed','已识别按键，等待手机'], ['capturing','手机已启动，等待音频'], ['audio','已接收音频'],
     ['released','已松键，收到音频'], ['short','已松键，未收到音频'],
@@ -322,6 +357,20 @@ async function exercise({ui, load, send}) {
   for (const width of [320,390,768,1024,1280,1440,1920]) {
     await send('Emulation.setDeviceMetricsOverride', {width, height:800, deviceScaleFactor:1, mobile:false});
     assert.equal(await ui(() => document.documentElement.scrollWidth <= innerWidth), true, 'overflow at ' + width);
+    await ui($ => {
+      const bar = document.querySelector('.bar').getBoundingClientRect();
+      const preview = $('panel').parentNode.getBoundingClientRect();
+      const inspector = document.querySelector('.inspector').getBoundingClientRect();
+      const close = (a,b) => Math.abs(a-b) < 1.1;
+      if (bar.top < 8 || !close(bar.left, preview.left) || !close(bar.right, inspector.right)) throw Error('header alignment ' + innerWidth);
+      if (innerWidth > 940 ? !close(preview.height, inspector.height) || !close(preview.top, inspector.top)
+          : !close(preview.width, inspector.width)) throw Error('panel alignment ' + innerWidth);
+      if (innerHeight > inspector.bottom + 80 && !close(bar.top, innerHeight-inspector.bottom)) throw Error('vertical centering');
+      if (getComputedStyle(document.querySelector('.bar')).borderTopWidth !== '2px') throw Error('header frame');
+      $('openVoice').click();
+      if ($('sheet').scrollWidth > $('sheet').clientWidth) throw Error('voice overflow ' + innerWidth);
+      $('sheet').close();
+    });
   }
   // Chart hit boxes are laid out during painting. Wait for the initial paint after resizing.
   await ui(() => { window.firstPaint = false; requestAnimationFrame(() => { window.firstPaint = true; }); });
@@ -379,6 +428,12 @@ async function exercise({ui, load, send}) {
     if ($('pages').children.length !== 4 || $('create').disabled) throw Error('copy rollback');
     $('openGuide').click();
     if (!$('sheet').open || $('guideBox').hidden || !$('guideBox').textContent.includes('3 秒')) throw Error('guide');
+    for (const box of ['guideBox','sourceBox']) {
+      const links = $(box).querySelectorAll('a');
+      if (links.length < 2 || [...links].some(a => !/^https:\/\//.test(a.href) ||
+        a.target !== '_blank' || !a.relList.contains('noreferrer') || !a.relList.contains('noopener') ||
+        !getComputedStyle(a).textDecorationLine.includes('underline'))) throw Error('guide links');
+    }
     $('sheet').close();
     $('openSupport').click();
     if (!$('sheet').open || $('supportBox').hidden || !$('supportLink').hidden) throw Error('optional donation');
@@ -403,7 +458,7 @@ async function exercise({ui, load, send}) {
     if ($('first').querySelector('img')) throw Error('label markup');
     if (!$('secondEdit').disabled) throw Error('empty curve edit');
     $('firstEdit').click();
-    if (!$('fanBox').hidden) throw Error('not a fan');
+    if (!$('fanBox').hidden || !$('netBox').hidden) throw Error('unexpected custom limits');
     $('alias').value = 'CPU<>';
     $('sensorForm').requestSubmit();
     if (!$('sheet').open || $('modalError').hidden) throw Error('unsafe label');
@@ -432,6 +487,25 @@ async function exercise({ui, load, send}) {
     $('sheet').close();
     $('second').value = '';
     $('second').dispatchEvent(new Event('change'));
+    $('charts').lastElementChild.click();
+    $('first').value = 'SNIC1ULRATE';
+    $('first').dispatchEvent(new Event('change'));
+    $('second').value = 'SNIC1DLRATE';
+    $('second').dispatchEvent(new Event('change'));
+    $('firstEdit').click();
+    if ($('netBox').hidden || !$('fanBox').hidden) throw Error('network limits missing');
+    for (const value of ['0', '-1', '1e9', '1,5', 'NaN', '1000001']) {
+      $('netMax').value = value;
+      $('sensorForm').requestSubmit();
+      if (!$('sheet').open || $('modalError').hidden) throw Error('invalid rate ' + value);
+    }
+    $('netMax').value = '8.25';
+    $('sensorForm').requestSubmit();
+    $('secondEdit').click();
+    if ($('netMax').value) throw Error('upload rate leaked to download');
+    $('netMax').value = '100';
+    $('sensorForm').requestSubmit();
+    $('charts').firstElementChild.click();
     $('first').value = 'TGPU1';
     $('first').dispatchEvent(new Event('change'));
   });
@@ -443,6 +517,21 @@ async function exercise({ui, load, send}) {
   assert.deepEqual(state.presets[0].slots[4], ['TGPU1']);
   assert.deepEqual(state.aliases, {TCPU:'处理器'});
   assert.deepEqual(state.fanMax, {FCPU:2400});
+  assert.deepEqual(state.netMax, {SNIC1ULRATE:8.25, SNIC1DLRATE:100});
+  assert.equal(state.talkMode, 'hold');
+  assert.equal(state.modeHotkey, '');
+  await ui($ => {
+    $('charts').lastElementChild.click();
+    $('firstEdit').click();
+    if ($('netMax').value !== '8.25') throw Error('missing saved rate');
+    $('netMax').value = '';
+    $('sensorForm').requestSubmit();
+    $('firstEdit').click();
+    if ($('netMax').value !== '') throw Error('clear automatic upper limit');
+    $('sheet').close();
+    $('discard').click();
+    $('charts').firstElementChild.click();
+  });
   assert.equal(state.presets[0].name, 'Desk', 'keep legacy internal key');
   assert.equal(await ui($ => $('pages').firstChild.textContent), '1', 'legacy name hidden');
 

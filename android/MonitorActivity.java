@@ -64,6 +64,7 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     private final Handler main = new Handler();
     private final Object ownership = new Object();
     private SharedPreferences store;
+    private SharedPreferences voice;
     private FrameLayout root;
     private WebView monitor;
     private TextView hint;
@@ -86,6 +87,8 @@ public final class MonitorActivity extends Activity implements Session.Listener,
         root.setBackgroundColor(INK);
         setContentView(root);
         store = getSharedPreferences("devices", MODE_PRIVATE);
+        // Keep an explicit mute across restarts and even a reset of the pairing store.
+        voice = getSharedPreferences("voice", MODE_PRIVATE);
         try {
             if (store.contains("peer")) saved = new Peer(store.getString("peer", ""));
         } catch (Exception invalid) {
@@ -354,7 +357,11 @@ public final class MonitorActivity extends Activity implements Session.Listener,
         PowerService.maintain(this, PowerPolicy.needCpu(powered, present,
                 watching || checkingSleep, !connected), !visible);
         int view = PowerPolicy.report(dedicated, visible && onDisplay(), secure);
-        if (current != null) current.setDisplay(view);
+        if (current != null) {
+            boolean controls = visible && !secure && !left && !isFinishing() && canControl();
+            current.setDisplay(view, controls, controls && granted(Manifest.permission.RECORD_AUDIO),
+                    voice.getBoolean("muted", false));
+        }
         boolean startup = power.starting(now());
         if (visible && loaded && onDisplay() && (lastMode != view || lastStartup != startup)) {
             lastMode = view;
@@ -367,6 +374,7 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     @Override protected void onUserLeaveHint() {
         super.onUserLeaveHint();
         left = true;
+        if (current != null) current.mute();
         if (dedicated) endBackground();
     }
 
@@ -438,8 +446,10 @@ public final class MonitorActivity extends Activity implements Session.Listener,
 
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if (focus) immersive();
-        else if (current != null) current.mute();
+        if (focus) {
+            immersive();
+            updatePower();
+        } else if (current != null) current.mute();
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
@@ -638,18 +648,19 @@ public final class MonitorActivity extends Activity implements Session.Listener,
                     show("请先在电脑端启用语音并保存设置");
                 } else if (!granted(Manifest.permission.RECORD_AUDIO)) {
                     requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC);
-                } else if (current.toggle()) {
-                    show("麦克风待命，请在电脑上按住说话键");
                 } else {
-                    show("麦克风已静音");
+                    boolean muted = !voice.getBoolean("muted", false);
+                    voice.edit().putBoolean("muted", muted).apply();
+                    updatePower();
+                    show(muted ? "麦克风已静音" : "麦克风待命，请在电脑端按说话键");
                 }
             });
         }
     }
 
     private boolean canControl() {
-        return foreground && page == Page.DISPLAY && !destroying && loaded &&
-                hasWindowFocus() && !locked() && PAGE.equals(monitor.getUrl());
+        return foreground && page == Page.DISPLAY && !destroying && loaded && hasWindowFocus() &&
+                !locked() && monitor != null && monitor.isShown() && PAGE.equals(monitor.getUrl());
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -743,18 +754,28 @@ public final class MonitorActivity extends Activity implements Session.Listener,
             int side = Math.max(dp(120), Math.min(getResources().getDisplayMetrics().heightPixels - dp(52),
                     getResources().getDisplayMetrics().widthPixels / 2 - dp(50)));
             FrameLayout box = new FrameLayout(this);
-            box.setBackground(surface(INK, ACCENT, 14));
-            box.setPadding(dp(5), dp(5), dp(5), dp(5));
             scanner = new PairScanner(this, this);
             box.addView(scanner, new FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER));
             body.addView(box, new LinearLayout.LayoutParams(side, side));
         } else {
             LinearLayout intro = pane(body, 0.86f);
+            intro.setGravity(Gravity.CENTER);
+            LinearLayout logo = new LinearLayout(this);
+            logo.setGravity(Gravity.CENTER);
+            row(intro, logo, 0);
             ImageView icon = new ImageView(this);
             icon.setImageResource(getResources().getIdentifier("mark", "drawable", getPackageName()));
-            intro.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
-            TextView brand = label(intro, "ShellPanel", 23, TEXT, true, 5);
+            logo.addView(icon, new LinearLayout.LayoutParams(dp(38), dp(38)));
+            TextView brand = new TextView(this);
+            brand.setTextSize(23);
             brand.setTypeface(mono);
+            brand.setText("ShellPanel");
+            brand.setMaxLines(1);
+            brand.setTextColor(TEXT);
+            brand.setAutoSizeTextTypeUniformWithConfiguration(12, 23, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+            LinearLayout.LayoutParams name = new LinearLayout.LayoutParams(WRAP, WRAP);
+            name.setMarginStart(dp(10));
+            logo.addView(brand, name);
             label(intro, "手机端   " + phoneVersion(), 13, SUB, false, 6);
             if (page == Page.SETTINGS)
                 desktopLabel = label(intro, desktopText(), 13, SUB, false, 2);
@@ -764,13 +785,15 @@ public final class MonitorActivity extends Activity implements Session.Listener,
             label(intro, caption, 14, SUB, false, 4);
             if (!problem.isEmpty() && !paused) label(intro, problem, 13, 0xffffbd74, false, 8);
             if (page == Page.SETTINGS)
-                button(intro, paused ? "重新连接" : "返回监控", true, this::returnHome);
+                button(intro, paused ? "重新连接" : "返回监控", true, this::returnHome, !paused);
         }
         LinearLayout column = pane(body, 1.14f);
+        if (page != Page.SETTINGS) column.setGravity(Gravity.CENTER);
         switch (page) {
             case SCAN:
                 label(column, "扫描电脑配对码", 22, TEXT, true, 0);
-                hint = label(column, "把完整二维码对准左侧取景框。扫码完成后相机会自动关闭。", 14, SUB, false, 10);
+                hint = label(column, "", 14, ACCENT, false, 10);
+                hint.setVisibility(View.GONE);
                 button(column, "取消扫码", false, this::returnHome);
                 break;
             case PAIR:
@@ -807,18 +830,30 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     }
 
     private LinearLayout pane(LinearLayout parent, float weight) {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, MATCH, weight);
-        lp.setMargins(dp(6), 0, dp(6), 0);
-        parent.addView(scroll, lp);
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setGravity(Gravity.CENTER_VERTICAL);
-        column.setPadding(dp(18), dp(16), dp(18), dp(16));
-        column.setBackground(surface(INK, ACCENT, 16));
-        scroll.addView(column, new FrameLayout.LayoutParams(MATCH, WRAP));
+        column.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, MATCH, weight);
+        lp.setMargins(dp(6), 0, dp(6), 0);
+        parent.addView(framedScroll(column, true), lp);
         return column;
+    }
+
+    // Keep the outline fixed above the scrolling content, including overscroll
+    // and button ripples. Only the inset viewport moves inside the frame.
+    private FrameLayout framedScroll(LinearLayout column, boolean fill) {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackground(surface(INK, ACCENT, 16));
+        frame.setForeground(surface(Color.TRANSPARENT, ACCENT, 16));
+        frame.setClipToOutline(true);
+        frame.setPadding(dp(3), dp(3), dp(3), dp(3));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(fill);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scroll.addView(column, new FrameLayout.LayoutParams(MATCH, WRAP));
+        frame.addView(scroll, new FrameLayout.LayoutParams(MATCH, fill ? MATCH : WRAP));
+        return frame;
     }
 
     private GradientDrawable surface(int fill, int outline, int radius) {
@@ -833,14 +868,12 @@ public final class MonitorActivity extends Activity implements Session.Listener,
         if (modal != null) modal.dismiss();
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(20), dp(18), dp(20), dp(16));
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackground(surface(INK, ACCENT, 16));
-        scroll.addView(column);
+        column.setPadding(dp(18), dp(16), dp(18), dp(14));
+        FrameLayout frame = framedScroll(column, false);
         label(column, title, 20, ACCENT, true, 0);
         if (!message.isEmpty()) label(column, message, 14, TEXT, false, 8);
         modal = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setView(scroll).create();
+                .setView(frame).create();
         modal.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         modal.setCanceledOnTouchOutside(true);
         modal.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE |
@@ -858,7 +891,7 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     private void chooseMode() {
         LinearLayout box = sheet("显示模式", "选择专用副屏可查看权限说明，切换模式会保留配对。");
         button(box, "普通模式", !dedicated, () -> applyMode(false, false, false));
-        button(box, "专用副屏", dedicated, this::dedicatedSetup);
+        button(box, "专用副屏", dedicated, this::dedicatedGuide);
         openSheet(box);
     }
 
@@ -873,6 +906,20 @@ public final class MonitorActivity extends Activity implements Session.Listener,
         control.setMinHeight(dp(42));
         row(box, control, 8);
         return control;
+    }
+
+    private void dedicatedGuide() {
+        if (dedicated) {
+            dedicatedSetup();
+            return;
+        }
+        LinearLayout box = sheet("把手机当专用副屏", "适合固定放在桌面、长期接电的闲置手机。请保持配对并停留在监控画面。");
+        label(box, "自动亮屏 · 实验功能", 15, ACCENT, true, 14);
+        label(box, "通电后尝试亮屏，最多等待电脑启动 90 秒。连接后持续显示，拔线仍常亮。电脑关机或连接中断后，按系统设定的时间息屏。", 14, TEXT, false, 6);
+        label(box, "有些手机会限制后台唤醒。关机后 USB 一直供电，下次开机就没有通电信号。遇到 USB 用途弹窗，建议改用纯供电线。", 14, SUB, false, 8);
+        label(box, "持续亮屏可能增加耗电、留下残影。开启自动解除滑动锁屏后，旁人可能操作整台手机，请按需选择。", 14, SUB, false, 8);
+        button(box, "知道了", true, this::dedicatedSetup);
+        openSheet(box);
     }
 
     private void dedicatedSetup() {
@@ -911,8 +958,13 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     }
 
     private void permissionHelp() {
-        LinearLayout box = sheet("权限与后台运行",
-                "连接通知  ·  可从通知查看进度或暂停。\n\n锁屏显示  ·  先在应用内允许只读预览，返回面板。部分系统会另行询问，请选择允许。如已错过，可在应用信息里检查「其他权限」或「锁屏显示」。\n\n后台运行  ·  若仅在手动亮屏时连回，可检查本应用的后台耗电或电池限制。各手机选项不同，不需要取消锁屏密码。");
+        LinearLayout box = sheet("权限与后台运行", "建议根据使用场景开启以下选项。各机型的名称和位置可能不同。");
+        label(box, "建议开启连接通知", 15, ACCENT, true, 14);
+        label(box, "随时查看连接状态，也可以直接从通知暂停连接。", 14, TEXT, false, 4);
+        label(box, "需要锁屏预览时，建议允许锁屏显示", 15, ACCENT, true, 14);
+        label(box, "先开启「锁屏只读预览」再返回监控，系统询问时点允许，即可在锁屏上查看读数。旁人也能看到。错过提示可检查应用信息中的「其他权限」。", 14, TEXT, false, 4);
+        label(box, "若需息屏重连，建议允许后台运行", 15, ACCENT, true, 14);
+        label(box, "允许后台运行有助于息屏时等待电脑上线。若只能手动亮屏后连回，可检查应用的电池限制。允许后台运行可能增加耗电，无需关闭锁屏密码。", 14, TEXT, false, 4);
         if (dedicated && !noticesEnabled() && Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS))
             button(box, "申请连接通知", true, this::requestNotices);
         button(box, "打开系统应用设置", false, this::appDetails);
@@ -1010,7 +1062,13 @@ public final class MonitorActivity extends Activity implements Session.Listener,
             if (!accepted) show("系统可能不显示通知，可手动打开应用查看连接");
             render();
         } else if (code == MIC) {
-            show(accepted ? "已授权，请再次点按麦克风进入待命" : "麦克风保持关闭，监控可继续使用");
+            if (accepted) {
+                // Permission is requested only from a tap on the mic in the paired panel.
+                voice.edit().putBoolean("muted", false).apply();
+                updatePower();
+            }
+            show(accepted ? "已授权，连接后自动待命。点按麦克风可静音" :
+                    "麦克风保持关闭。若授权框不再出现，可在系统应用权限中允许录音");
         }
     }
 
@@ -1022,7 +1080,10 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     }
 
     @Override public void scanError(String message) {
-        if (page == Page.SCAN && foreground) hint.setText(message);
+        if (page == Page.SCAN && foreground) {
+            hint.setText(message);
+            hint.setVisibility(View.VISIBLE);
+        }
     }
 
     @Override public void onBackPressed() {
@@ -1037,6 +1098,8 @@ public final class MonitorActivity extends Activity implements Session.Listener,
 
     private TextView label(LinearLayout parent, String text, int size, int color, boolean bold, int top) {
         TextView view = new TextView(this);
+        if ((parent.getGravity() & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.CENTER_HORIZONTAL)
+            view.setGravity(Gravity.CENTER);
         view.setTextSize(size);
         view.setTextColor(color);
         view.setText(text);
@@ -1048,19 +1111,23 @@ public final class MonitorActivity extends Activity implements Session.Listener,
     }
 
     private void button(LinearLayout parent, String text, boolean primary, Runnable action) {
+        button(parent, text, primary, action, false);
+    }
+
+    private void button(LinearLayout parent, String text, boolean primary, Runnable action, boolean highlight) {
         Button button = new Button(this);
         button.setText(text);
         button.setAllCaps(false);
-        button.setTextColor(primary ? ACCENT : TEXT);
+        button.setTextColor(highlight ? INK : primary ? ACCENT : TEXT);
         button.setTextSize(14);
         button.setTypeface(han);
         button.getPaint().setFakeBoldText(primary);
         button.setMinHeight(dp(44));
         button.setMinimumHeight(dp(44));
         button.setPadding(dp(10), dp(6), dp(10), dp(6));
-        GradientDrawable shape = surface(INK, ACCENT, 10);
+        GradientDrawable shape = surface(highlight ? ACCENT : INK, ACCENT, 10);
         button.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x38ffc935), shape, null));
+                android.content.res.ColorStateList.valueOf(highlight ? 0x28000000 : 0x38ffc935), shape, null));
         button.setOnClickListener(v -> {
             if (!foreground || locked() || destroying) return;
             if (modal != null && modal.isShowing()) modal.dismiss();

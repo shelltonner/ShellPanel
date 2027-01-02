@@ -8,8 +8,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("ShellPanel")]
 [assembly: AssemblyProduct("ShellPanel")]
-[assembly: AssemblyVersion("0.1.0.6")]
-[assembly: AssemblyInformationalVersion("0.1.0-alpha.6")]
+[assembly: AssemblyVersion("0.1.0.7")]
+[assembly: AssemblyInformationalVersion("0.1.0-alpha.7")]
 
 internal static class Program {
     internal static void Register(){
@@ -63,10 +63,10 @@ internal static class Program {
                 using(var refresh=new System.Windows.Forms.Timer()){
                     menu.Items.Add("打开预设编辑器",null,(o,e)=>Open(editor));
                     AddLoginOption(menu);
-                    menu.Items.Add("暂停连接并退出",null,(o,e)=>Application.Exit());
+                    menu.Items.Add("退出",null,(o,e)=>Application.Exit());
                     icon.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Application;
                     icon.ContextMenuStrip=menu;
-                    icon.Text="ShellPanel · 0.1.0-alpha.6";
+                    icon.Text="ShellPanel · 0.1.0-alpha.7";
                     icon.DoubleClick+=(o,e)=>Open(editor);icon.Visible=true;
                     int ticks=0;
                     refresh.Interval=500;refresh.Tick+=(o,e)=>{

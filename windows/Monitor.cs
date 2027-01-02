@@ -16,6 +16,9 @@ internal sealed class Preset {
 internal sealed class Settings {
     public Preset[] presets {get;set;}
     public string hotkey {get;set;}
+    public string talkMode {get;set;}
+    public string modeHotkey {get;set;}
+    public Dictionary<string,double> netMax {get;set;}
     public bool voice {get;set;}
     public string device {get;set;}
     public int revision {get;set;}
@@ -27,7 +30,20 @@ internal sealed class Settings {
     internal TalkShortcut Check(int pageLimit=10){
         if(aliases==null)aliases=new Dictionary<string,string>();
         if(fanMax==null)fanMax=new Dictionary<string,int>();
-        if(aliases.Count>512 || fanMax.Count>512)throw new ArgumentException("自定义监控项目过多");
+        if(netMax==null)netMax=new Dictionary<string,double>();
+        if(talkMode==null)talkMode="hold";
+        if(talkMode!="hold" && talkMode!="toggle")throw new ArgumentException("请选择有效的语音模式");
+        if(modeHotkey==null)modeHotkey="";
+        if(modeHotkey.Length>0){
+            new TalkShortcut(modeHotkey);
+            if(modeHotkey==hotkey)throw new ArgumentException("切换模式和传音请使用不同的快捷键");
+        }
+        foreach(var max in netMax){
+            if(!ValidId(max.Key) || !max.Key.StartsWith("SNIC",StringComparison.Ordinal) ||
+                !max.Key.EndsWith("RATE",StringComparison.Ordinal) || !(max.Value>0 && max.Value<=1000000))
+                throw new ArgumentException("网速上限须大于 0 且不超过 1000000 MB/s");
+        }
+        if(aliases.Count>512 || fanMax.Count>512 || netMax.Count>512)throw new ArgumentException("自定义监控项目过多");
         foreach(var key in aliases.Keys.ToArray()){
             string label=aliases[key];
             if(!ValidId(key) || String.IsNullOrWhiteSpace(label) || label.Trim().Length>20 ||
@@ -82,6 +98,8 @@ internal sealed class MonitorState : IDisposable {
     string[][] defaults;
     bool online;
     TalkShortcut shortcut=new TalkShortcut("F8");
+    TalkShortcut modeShortcut;
+    bool talkDown,modeDown;
     string captureLease;
     readonly System.Diagnostics.Stopwatch captureTime=new System.Diagnostics.Stopwatch();
     int lastId,talk;
@@ -103,6 +121,7 @@ internal sealed class MonitorState : IDisposable {
     public MonitorState(bool start){
         if(File.Exists(Store.PathFor("settings.json"))){
             config=Store.Decode<Settings>(File.ReadAllText(Store.PathFor("settings.json")));shortcut=config.Check(12);
+            if(config.modeHotkey.Length>0)modeShortcut=new TalkShortcut(config.modeHotkey);
         }
         if(start) Poll();
         else Sample(new List<Sensor>());
@@ -134,7 +153,8 @@ internal sealed class MonitorState : IDisposable {
             defaults=Sensors.Recommend(rows);
             if(config==null||config.revision==0){
                 config=new Settings{presets=StarterPages(defaults),hotkey="F8",voice=false,device="",revision=0,
-                    aliases=new Dictionary<string,string>(),fanMax=new Dictionary<string,int>()};
+                    aliases=new Dictionary<string,string>(),fanMax=new Dictionary<string,int>(),
+                    netMax=new Dictionary<string,double>(),talkMode="hold",modeHotkey=""};
             }
             var ids=new HashSet<string>(rows.Select(s=>s.id));
             foreach(string id in defaults.Concat(config.presets.SelectMany(p=>p.slots)).SelectMany(t=>t))
@@ -148,7 +168,10 @@ internal sealed class MonitorState : IDisposable {
         int limit;
         lock(gate){
             limit=Math.Max(10,config.presets.Length);
-            // Earlier editors omit both maps. An explicit empty map clears them.
+            // Older editors omit new properties. Only explicit empty values clear them.
+            if(next.netMax==null)next.netMax=new Dictionary<string,double>(config.netMax);
+            if(next.talkMode==null)next.talkMode=config.talkMode;
+            if(next.modeHotkey==null)next.modeHotkey=config.modeHotkey;
             if(next.aliases==null)next.aliases=new Dictionary<string,string>(config.aliases);
             if(next.fanMax==null)next.fanMax=new Dictionary<string,int>(config.fanMax);
         }
@@ -162,7 +185,9 @@ internal sealed class MonitorState : IDisposable {
             // Keep the live snapshot detached from the editor's mutable draft.
             var committed=Store.Decode<Settings>(Encoding.UTF8.GetString(payload));
             Store.Put("settings.json",payload);
-            ReleaseInput();ClearResult();config=committed;shortcut=nextShortcut;changed.Set();
+            ReleaseInput();ClearResult();config=committed;shortcut=nextShortcut;
+            modeShortcut=committed.modeHotkey.Length==0?null:new TalkShortcut(committed.modeHotkey);
+            changed.Set();
             return true;
         }
     }
@@ -172,7 +197,8 @@ internal sealed class MonitorState : IDisposable {
         string[] addresses=Link.Addresses(),devices=Devices();
         lock(gate){
             return Store.Json(new{at=Store.Now,online=online,sensors=Sensors.Display(values,config.fanMax),defaults=defaults,presets=config.presets,
-                aliases=config.aliases,fanMax=config.fanMax,level=Level,
+                aliases=config.aliases,fanMax=config.fanMax,netMax=config.netMax,level=Level,
+                modeHotkey=config.modeHotkey,talkMode=config.talkMode,
                 inputMode=!CanTalk()||focus==IntPtr.Zero?"off":shared!=null&&!shared.Failed?
                     (shared.Ready?"shared":"off"):input!=null&&input.Listening?"raw":"poll",
                 talkStatus=active&&config.voice?talkStatus:"",talkMs=TalkMs,
@@ -187,9 +213,11 @@ internal sealed class MonitorState : IDisposable {
             keys.Add("SVREFRATE");
             var readings=Sensors.Display(values,config.fanMax).Where(v=>keys.Contains(v.id)).Select(v=>{
                 string alias;
-                return new {id=v.id,label=config.aliases.TryGetValue(v.id,out alias)?alias:v.label,unit=v.unit,value=v.value};
+                double max;
+                return new {id=v.id,label=config.aliases.TryGetValue(v.id,out alias)?alias:v.label,unit=v.unit,value=v.value,
+                    maxRate=config.netMax.TryGetValue(v.id,out max)?(double?)max:null};
             }).ToArray();
-            return Store.Json(new{desktopVersion="0.1.0-alpha.6",at=Store.Now,online=online,sensors=readings,
+            return Store.Json(new{desktopVersion="0.1.0-alpha.7",at=Store.Now,online=online,sensors=readings,
                 presets=config.presets,displayStatus=true,voice=config.voice,mic=Mic,level=Level,talk=talk});
         }
     }
@@ -226,7 +254,7 @@ internal sealed class MonitorState : IDisposable {
         if(captureLease==null)return false;
         if(captureTime.ElapsedMilliseconds<12000)return true;
         captureLease=null;
-        shortcut.Reset();
+        ResetBindings();
         return false;
     }
     internal string BeginCapture(){
@@ -244,7 +272,7 @@ internal sealed class MonitorState : IDisposable {
             if(lease!=captureLease)return false;
             captureLease=null;
             captureTime.Reset();
-            shortcut.Reset();
+            ResetBindings();
             return true;
         }
     }
@@ -256,13 +284,49 @@ internal sealed class MonitorState : IDisposable {
     void ReleaseInput(string cause="interrupted"){
         if(shared!=null){shared.Dispose();shared=null;}
         StopTalk(cause);
-        shortcut.Reset();
+        ResetBindings();
         focus=IntPtr.Zero;
         if(input!=null && input.Listening)input.Enable(false);
     }
     internal void InterruptShortcut(){lock(gate)ReleaseInput();}
-    void ApplyShortcut(bool pressed){
-        if(!pressed){
+    void ResetBindings(){
+        shortcut.Reset();
+        if(modeShortcut!=null)modeShortcut.Reset();
+        talkDown=modeDown=false;
+    }
+    void Listen(){
+        shortcut.Listen(KeyDown);
+        if(modeShortcut!=null)modeShortcut.Listen(KeyDown);
+        talkDown=modeDown=false;
+    }
+    void SwitchMode(){
+        // Stop first, including on a disk error. A mode switch must not start
+        // speech or allow a key held through the switch to trigger again.
+        ReleaseInput();
+        try{
+            var next=Store.Decode<Settings>(Store.Json(config));
+            next.talkMode=Toggle?"hold":"toggle";
+            next.revision=checked(next.revision+1);
+            byte[] payload=Encoding.UTF8.GetBytes(Store.Json(next));
+            if(payload.Length>65536)throw new InvalidOperationException();
+            Store.Put("settings.json",payload);
+            config=next;
+            ClearResult();
+            changed.Set();
+        }catch(Exception ex){
+            if(!(ex is IOException || ex is UnauthorizedAccessException || ex is System.Security.SecurityException ||
+                 ex is OverflowException || ex is InvalidOperationException || ex is ArgumentException))throw;
+            talkStatus="modeError";
+        }
+    }
+    bool Toggle {get{return config.talkMode=="toggle";}}
+    void ApplyShortcut(bool held,int taps,bool switchMode){
+        if(switchMode){SwitchMode();return;}
+        if(Toggle){
+            if(taps==0)return;
+            if(talk!=0){StopTalk("released");return;}
+            if(taps!=1)return; // A double tap within one tick must not latch recording.
+        }else if(!held){
             if(talk!=0)StopTalk("released");
             return;
         }
@@ -275,49 +339,63 @@ internal sealed class MonitorState : IDisposable {
             changed.Set();
         }
     }
+    void SampleBindings(bool speech,bool mode){
+        int taps=speech&&!talkDown?1:0;
+        bool switchMode=mode&&!modeDown;
+        talkDown=speech;modeDown=mode;
+        ApplyShortcut(speech,taps,switchMode);
+    }
+    internal bool CheckFocus(IntPtr current){
+        if(current==IntPtr.Zero || (!Toggle && focus!=IntPtr.Zero && focus!=current)){
+            ReleaseInput();
+            return false;
+        }
+        return true;
+    }
     void Tick(){
         lock(gate){
             if(!CanTalk()){
                 if(focus!=IntPtr.Zero)ReleaseInput();
                 return;
             }
-            IntPtr current=input.Foreground();
-            if(current==IntPtr.Zero || (focus!=IntPtr.Zero && focus!=current)){
-                ReleaseInput();
-                return;
-            }
+            IntPtr current=input.Foreground(Toggle);
+            if(!CheckFocus(current))return;
             if(focus==IntPtr.Zero){
                 focus=current;
-                // Keep device removal notifications. Only one source can drive
-                // a session, so a delayed duplicate cannot start speech again.
-                if(input.Enable(true))shortcut.Listen(KeyDown);
-                shared=new SharedShortcut(config.hotkey,KeyDown);
+                // Use one input source at a time to avoid processing a tap twice.
+                if(input.Enable(true))Listen();
+                shared=new SharedShortcut(config.hotkey,KeyDown,config.modeHotkey);
                 shared.Start();
             }
             if(shared!=null && !shared.Failed){
-                ApplyShortcut(shared.Pressed);
+                if(shared.Interrupted(Environment.TickCount)){ReleaseInput();return;}
+                if(shared.Ready)ApplyShortcut(shared.Pressed,shared.TakeTaps(),shared.TakeSwitch());
                 return;
             }
             if(shared!=null){
                 shared.Dispose();shared=null;
-                StopTalk();shortcut.Listen(KeyDown);
+                StopTalk();Listen();
                 return;
             }
-            if(input.Listening)ApplyShortcut(shortcut.StillHeld(KeyDown,Environment.TickCount));
-            else ApplyShortcut(shortcut.Update(KeyDown));
+            if(input.Listening){
+                int now=Environment.TickCount;
+                SampleBindings(shortcut.StillHeld(KeyDown,now),modeShortcut!=null && modeShortcut.StillHeld(KeyDown,now));
+            }else SampleBindings(shortcut.Update(KeyDown),modeShortcut!=null && modeShortcut.Update(KeyDown));
         }
     }
     internal void PhysicalShortcut(Keys key,bool pressed){
         lock(gate){
-            if(!CanTalk() || shared!=null || input==null || !input.Listening || !shortcut.Accepts(key))return;
-            if(focus==IntPtr.Zero || input.Foreground()!=focus){ReleaseInput();return;}
-            ApplyShortcut(shortcut.PhysicalKey(key,pressed,Environment.TickCount));
+            if(!CanTalk() || shared!=null || input==null || !input.Listening ||
+               (!shortcut.Accepts(key) && (modeShortcut==null || !modeShortcut.Accepts(key))))return;
+            if(focus==IntPtr.Zero || !CheckFocus(input.Foreground(Toggle)))return;
+            int now=Environment.TickCount;
+            SampleBindings(shortcut.PhysicalKey(key,pressed,now),modeShortcut!=null && modeShortcut.PhysicalKey(key,pressed,now));
         }
     }
     internal void SampleShortcut(Func<Keys,bool> down){
         lock(gate){
-            if(!CanTalk()){shortcut.Reset();return;}
-            ApplyShortcut(shortcut.Update(down));
+            if(!CanTalk()){ResetBindings();return;}
+            SampleBindings(shortcut.Update(down),modeShortcut!=null && modeShortcut.Update(down));
         }
     }
     public void PhoneStatus(int status){

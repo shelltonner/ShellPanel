@@ -124,6 +124,39 @@ public final class AndroidPolicyTest {
         check(mic.update(25, true) == 25);
         check(mic.update(25, false) == 0);
         check(mic.update(25, true) == 0);
+
+        for (int mask = 0; mask < 8; mask++) {
+            boolean controls = (mask & 1) != 0;
+            boolean authorized = (mask & 2) != 0;
+            boolean muted = (mask & 4) != 0;
+            TalkGate gate = new TalkGate();
+            gate.standby(controls, authorized, muted);
+            check(gate.enabled() == (controls && authorized && !muted));
+            check(gate.update(0, false) == 0);
+            gate.standby(controls, authorized, muted);
+            check(gate.update(30, true) == (gate.enabled() ? 30 : 0));
+            gate.standby(controls, authorized, muted);
+            check(gate.update(30, true) == (gate.enabled() ? 30 : 0));
+        }
+        // Loss of foreground, revoked permission and a manual mute all stop
+        // capture. Unlock, reconnect and saving settings restore standby only.
+        for (int reason = 0; reason < 3; reason++) {
+            TalkGate gate = new TalkGate();
+            gate.standby(true, true, false);
+            check(gate.update(0, false) == 0);
+            check(gate.update(31, true) == 31);
+            gate.standby(reason != 0, reason != 1, reason == 2);
+            check(!gate.enabled() && gate.update(31, true) == 0);
+            gate.standby(true, true, false);
+            check(gate.update(31, true) == 0);
+            check(gate.update(32, true) == 0);
+            check(gate.update(0, false) == 0);
+            check(gate.update(33, true) == 33);
+        }
+        TalkGate reconnect = new TalkGate();
+        reconnect.standby(true, true, true);
+        check(reconnect.update(0, false) == 0 && !reconnect.enabled());
+        check(reconnect.update(34, true) == 0);
     }
 
     private static void verifyPowerPolicy() {

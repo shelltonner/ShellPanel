@@ -38,7 +38,7 @@ internal static class Checks {
                 if(frame){
                     string json=input.ReadLine();
                     Check(json.Contains("\"presets\"")&&json.Contains("\"talk\":0")&&!json.Contains("TOTHER"),"frame data minimization");
-                    Check(json.Contains("\"desktopVersion\":\"0.1.0-alpha.6\""),"authenticated phone receives desktop version");
+                    Check(json.Contains("\"desktopVersion\":\"0.1.0-alpha.7\""),"authenticated phone receives desktop version");
                     Check(json.Contains("\"displayStatus\":true")&&!json.Contains("\"phoneView\""),"report support, keep editor state private");
                     if(state!=null){
                         Check(state.State(link).Contains("\"phoneView\":\"\""),"authenticated legacy client has no display report");
@@ -392,6 +392,88 @@ internal static class Checks {
         }finally{Store.Root=original;}
     }
 
+    static void Alpha7Checks(){
+        Func<Keys,bool> up=k=>false,speech=k=>k==Keys.F8,mode=k=>k==Keys.F9;
+        using(var shared=new SharedShortcut("F8",up,"Ctrl+F8")){
+            int t=Environment.TickCount;
+            shared.Begin(t);
+            shared.Feed(Keys.F8,0,t,t);
+            shared.Feed(Keys.F8,0,t,t);
+            shared.Feed(Keys.F8,128,t,t);
+            Check(!shared.Pressed && shared.TakeTaps()==1 && shared.TakeTaps()==0,"sub-tick tap, no repeat");
+            shared.Feed(Keys.LControlKey,0,t,t);
+            shared.Feed(Keys.F8,16,t,t);
+            Check(!shared.TakeSwitch(),"ignore injected mode key");
+            shared.Feed(Keys.F8,0,t,t);
+            shared.Feed(Keys.F8,0,t,t);
+            Check(shared.TakeSwitch() && !shared.TakeSwitch() && shared.TakeTaps()==0,"separate mode chord");
+            shared.Feed(Keys.F8,128,t,t);
+            Check(shared.Interrupted(t+501),"stale listener cancels latched audio");
+        }
+        string original=Store.Root;
+        try{
+            Store.Root=Path.Combine(original,"modes");
+            var cfg=new Settings{presets=new[]{new Preset{name="1",slots=Sensors.Recommend(new Sensor[0])}},
+                hotkey="F8",device="",revision=1};
+            cfg.Check();
+            Check(cfg.talkMode=="hold"&&cfg.modeHotkey==""&&cfg.netMax.Count==0,"alpha.6 defaults");
+            cfg.talkMode="invalid";Invalid(()=>cfg.Check());cfg.talkMode="toggle";
+            cfg.modeHotkey="F8";Invalid(()=>cfg.Check());
+            cfg.modeHotkey="Alt+F4";Invalid(()=>cfg.Check());cfg.modeHotkey="F9";
+            cfg.netMax["TCPU"]=1;Invalid(()=>cfg.Check());cfg.netMax.Clear();
+            foreach(var bad in new[]{Double.NaN,Double.PositiveInfinity,-5,0,1000001}){
+                cfg.netMax["SNIC1ULRATE"]=bad;Invalid(()=>cfg.Check());
+            }
+            cfg.netMax["SNIC1ULRATE"]=2.5;cfg.netMax["SNIC1DLRATE"]=100;
+            cfg.netMax["SNIC2DLRATE"]=123;
+            cfg.presets[0].slots[9]=new[]{"SNIC1ULRATE","SNIC1DLRATE"};
+            using(var state=new MonitorState(false)){
+                cfg.revision=0;Check(state.Save(cfg),"save independent scales");
+                var legacy=Store.Decode<Settings>(Store.Json(new{cfg.presets,cfg.hotkey,cfg.device,cfg.revision}));
+                Check(state.Save(legacy),"save legacy editor with new settings");
+                Check(legacy.netMax.Count==3 && legacy.talkMode=="toggle" && legacy.modeHotkey=="F9","old payload preserves new settings");
+                state.Sample(Sensors.Parse("<id>SNIC1ULRATE</id><value>4096</value><id>SNIC1DLRATE</id><value>8192</value>"));
+                string frame=state.Frame();
+                Check(frame.Contains("\"maxRate\":2.5") && frame.Contains("\"maxRate\":100") &&
+                    !frame.Contains("SNIC2DLRATE") && !frame.Contains("modeHotkey"),"publish visible rates only");
+            }
+            // No real key presses, audio, network or user settings in this test.
+            cfg=Store.Decode<Settings>(File.ReadAllText(Store.PathFor("settings.json")));
+            cfg.voice=true;cfg.device="test";
+            Store.Put("settings.json",Encoding.UTF8.GetBytes(Store.Json(cfg)));
+            using(var state=new MonitorState(false)){
+                Func<bool> live=()=>!state.Frame().Contains("\"talk\":0");
+                state.SetConnection(true);state.PhoneStatus(-2);
+                state.SampleShortcut(up);state.SampleShortcut(speech);state.SampleShortcut(speech);state.SampleShortcut(up);
+                Check(live(),"toggle keeps talking after release");
+                typeof(MonitorState).GetField("focus",Private).SetValue(state,new IntPtr(1));
+                Check(state.CheckFocus(new IntPtr(2)) && live(),"switch window keeps toggle session");
+                state.SampleShortcut(speech);state.SampleShortcut(speech);state.SampleShortcut(up);
+                Check(!live(),"second tap stops once");
+                state.SampleShortcut(speech);state.SampleShortcut(up);
+                Check(live()&&!state.CheckFocus(IntPtr.Zero)&&!live(),"secure desktop still stops");
+                state.SampleShortcut(up);state.SampleShortcut(speech);state.PhoneStatus(-9);state.PhoneStatus(-7);
+                state.PhoneStatus(-2);state.SampleShortcut(speech);
+                Check(!live(),"no recording from held key after phone unlock");
+                state.SampleShortcut(up);state.SampleShortcut(speech);state.SampleShortcut(up);
+                state.SetConnection(false);state.SetConnection(true);state.PhoneStatus(-2);
+                state.SampleShortcut(up);
+                Check(!live(),"no automatic transmission on reconnect");
+                state.SampleShortcut(speech);state.SampleShortcut(up);state.SampleShortcut(mode);state.SampleShortcut(mode);
+                Check(!live(),"switch mode stops audio");
+                var saved=Store.Decode<Settings>(File.ReadAllText(Store.PathFor("settings.json")));
+                Check(saved.revision==cfg.revision+1&&saved.talkMode=="hold","mode persisted once");
+                state.SampleShortcut(up);state.SampleShortcut(speech);
+                Check(live(),"hold after shortcut switch");
+                state.SampleShortcut(up);Check(!live(),"hold releases");
+                state.SampleShortcut(mode);state.SampleShortcut(up);
+                state.SampleShortcut(speech);state.SampleShortcut(up);
+                Check(live(),"back to toggle");
+                state.PhoneStatus(-3);Check(!live(),"manual mute stops toggle");
+            }
+        }finally{Store.Root=original;}
+    }
+
     static void Run(string[] args){
         if(args.Length!=1||Directory.Exists(args[0]))throw new Exception("Test needs a new disposable profile");
         Store.Root=args[0];Program.Register();
@@ -401,6 +483,7 @@ internal static class Checks {
         LoginChecks();
         SensorChecks();
         PresetChecks();
+        Alpha7Checks();
         var data=Sensors.Parse("<id>TCPU</id><label>CPU</label><value>62,5</value>"+
           "<id>TGPU2</id><value>54</value><id>SGPU2UTI</id><value>30</value>"+
           "<id>TDIMMTS3</id><value>51</value><id>SNIC5ULRATE</id><value>2048</value>"+

@@ -33,9 +33,9 @@ button:focus-visible { outline: 2px solid #FFC935 }
   text-align: center;
   font-size: 3vmin;
   line-height: 1.5;
-  color: #fff;
+  color: var(--hint-border, #fff);
   background: #000;
-  border: 1px solid #FFC935;
+  border: 1px solid currentColor;
   border-radius: 2vmin;
   pointer-events: none;
   animation: reveal 320ms step-end;
@@ -44,7 +44,7 @@ button:focus-visible { outline: 2px solid #FFC935 }
   display: block;
   margin-top: 1.3vmin;
   height: .65vmin;
-  background: #FFC935;
+  background: var(--hint-progress, #fff);
   border-radius: 1vmin;
   transform-origin: left;
   animation: hold 3s linear;
@@ -79,9 +79,8 @@ p { font-size: 3.6vmin; margin: 2vmin 0 0; color: #eee }
   font-variant-numeric: tabular-nums;
 }
 #settings {
-  position: absolute;
-  right: 3vmin;
-  top: 3vmin;
+  margin-top: 3.8vmin;
+  min-height: 44px;
   padding: 1.6vmin 3vmin;
   font-size: 3vmin;
   color: #FFC935;
@@ -89,12 +88,3 @@ p { font-size: 3.6vmin; margin: 2vmin 0 0; color: #eee }
   background: #000;
   border-radius: 1.5vmin;
 }
-
-#voiceWarning {
-  display: flex;
-  align-items: center;
-  gap: 1vmin;
-  color: #ff6368;
-  font-size: 3vmin;
-}
-#voiceWarning svg { width: 3.8vmin; height: 3.8vmin }

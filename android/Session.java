@@ -17,7 +17,7 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
 import org.json.JSONObject;
 
-/** One paired connection. Only explicit foreground interaction can enable audio. */
+/** One paired connection. Only a focused, unlocked panel can stand by for audio. */
 final class Session extends Thread implements Microphone.Output {
     interface Listener {
         boolean paired(Session session, String saved);
@@ -34,7 +34,7 @@ final class Session extends Thread implements Microphone.Output {
     private final Microphone mic = new Microphone(this);
     private final Socket socket = new Socket();
     private final Object writer = new Object();
-    private volatile int display = -5;
+    private volatile int display = -6;
     private volatile String desktopVersion;
     String desktopVersion() { return desktopVersion == null ? "" : desktopVersion; }
     private volatile boolean stopped;
@@ -43,7 +43,7 @@ final class Session extends Thread implements Microphone.Output {
     private volatile boolean revoking;
     private volatile long lastSeen;
     private long lastMeter;
-    private volatile boolean armedByUser;
+    private volatile boolean manualMute;
     private DataOutputStream stream;
 
     Session(ConnectivityManager connectivity, Listener listener, Peer peer, boolean pairing) {
@@ -130,7 +130,7 @@ final class Session extends Thread implements Microphone.Output {
                 if (!canTalk(view)) mic.disable();
                 String actual = mic.update(talk, state);
                 if ("off".equals(actual) && !"off".equals(state)) {
-                    actual = armedByUser ? "muted" : "disconnected";
+                    actual = manualMute ? "muted" : "disconnected";
                 }
                 // Only report capture after the audio device has actually started.
                 send("live".equals(actual) ? -4 : "muted".equals(actual) ? -3 :
@@ -179,19 +179,14 @@ final class Session extends Thread implements Microphone.Output {
         return view == -5 || view == -7;
     }
 
-    void setDisplay(int view) {
+    void setDisplay(int view, boolean controls, boolean permission, boolean muted) {
         display = view;
-        if (!canTalk(view)) mute();
+        manualMute = muted;
+        mic.standby(controls && hasAudio(), permission, muted);
     }
 
     boolean hasAudio() {
         return authenticated && !stopped && !revoking && canTalk(display) && available;
-    }
-
-    boolean toggle() {
-        if (!hasAudio()) return false;
-        armedByUser = true;
-        return mic.toggle();
     }
 
     void mute() {

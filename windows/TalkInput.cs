@@ -57,14 +57,16 @@ internal sealed class TalkInput : NativeWindow, IDisposable {
 
     // Gate keyboard access on an accessible interactive input desktop. Secure
     // desktop transitions also stop speech if no key-up packet is delivered.
-    internal IntPtr Foreground(){
+    internal IntPtr Foreground(bool allowSwitch=false){
         if(locked)return IntPtr.Zero;
         IntPtr window=GetForegroundWindow();
-        if(window==IntPtr.Zero)return IntPtr.Zero;
+        // Windows may briefly have no foreground window while switching apps.
+        // A locked or inaccessible input desktop always cancels transmission.
+        if(window==IntPtr.Zero && !allowSwitch)return IntPtr.Zero;
         IntPtr desktop=OpenInputDesktop(0,false,DESKTOP_READOBJECTS);
         if(desktop==IntPtr.Zero)return IntPtr.Zero;
         CloseDesktop(desktop);
-        return window;
+        return window==IntPtr.Zero?new IntPtr(-1):window;
     }
     internal bool Listening{get{return listening;}}
     internal bool Enable(bool enabled){

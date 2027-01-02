@@ -6,6 +6,13 @@ final class TalkGate {
     private boolean armed;
     private int active;
 
+    // Lifecycle checks repeat while the screen is on. Rechecking a valid
+    // standby state must neither reset the handshake nor interrupt a live talk.
+    void standby(boolean controls, boolean granted, boolean muted) {
+        boolean allowed = controls && granted && !muted;
+        if (allowed != enabled) enable(allowed);
+    }
+
     void enable(boolean value) {
         enabled = value;
         armed = false;

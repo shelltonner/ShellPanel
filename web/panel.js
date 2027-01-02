@@ -9,8 +9,8 @@
      time:'#69e3ff', label:'#acbed6', rule:'#283240', reference:'#53647b'},
     {primary:'#86efad', secondary:'#60d6eb', accent:'#e4ed85', date:'#60d6eb',
      time:'#93ffd9', label:'#adc9bc', rule:'#283b33', reference:'#4c665c'},
-    {primary:'#ffffff', secondary:'#b5b5b5', accent:'#dedede', date:'#c7c7c7',
-     time:'#fff', label:'#bbb', rule:'#333', reference:'#666', mono:true},
+    {primary:'#ffffff', secondary:'#999999', accent:'#ffffff', date:'#999999',
+     time:'#ffffff', label:'#999999', rule:'#999999', reference:'#999999', mono:true},
     {primary:'#ffb454', secondary:'#ff7865', accent:'#ffe69d', date:'#ffa65b',
      time:'#ffda8c', label:'#dbc6b1', rule:'#443226', reference:'#775946'},
     {primary:'#ff74c4', secondary:'#57c5ff', accent:'#67f8e7', date:'#ff89d4',
@@ -48,7 +48,7 @@
     return sensor.id === 'SRTSSFPS' || sensor.unit === 'FPS';
   }
 
-  // Each measurement family has a stable baseline. Matching units use a common range.
+  // Auto-scaled curves share a baseline and an upper limit when their units match.
   function range(unit, peak) {
     var minimum = {'°':100, '%':100, FPS:180, RPM:3000, Hz:120, W:100}[unit] || 1;
     if (peak <= minimum) return minimum;
@@ -70,6 +70,7 @@
     var at = 0, online = false, preset = {slots:[]}, mic = 'off', colors = themes[0];
     var selected = -1, pending = 0, destroyed = false;
 
+    var barCount = 31;
     var levels = [], lastLevelAt = 0, quietTimer, levelPaint = 0;
     // Keep the header and labels proportional. Give the two rows of plots all
     // remaining vertical space, including the old preset strip on the phone.
@@ -141,10 +142,13 @@
       ctx.font = '90px SPClock, SPMono, monospace';
       var dateEdge = 2114 - Math.min(226, ctx.measureText('88:88').width);
       function group(value, ghost, edge, max, color) {
+        if (!colors.mono) {
+          ctx.fillStyle = color;
+          ctx.globalAlpha = 0.07;
+          ctx.fillText(ghost,edge,122,max);
+          ctx.globalAlpha = 1;
+        }
         ctx.fillStyle = color;
-        ctx.globalAlpha = 0.07;
-        ctx.fillText(ghost,edge,122,max);
-        ctx.globalAlpha = 1;
         ctx.fillText(value,edge,122,max);
       }
       group(day,'888888888',dateEdge,dateEdge-1445,colors.date);
@@ -154,9 +158,10 @@
 
     function microphone() {
       if (mic === 'off') return;
-      var live = mic === 'live' && levels.length && levels[levels.length-1] > 0;
-      var red = live || mic === 'muted' || mic === 'disconnected';
-      var color = red && !colors.mono ? '#ff6368' : colors.accent;
+      var live = mic === 'live';
+      var muted = mic === 'muted' || mic === 'disconnected';
+      var color = muted ? colors.reference : colors.accent;
+      if (live && !colors.mono) color = '#ff6368';
       ctx.save();
       ctx.translate(1080,84);
       ctx.lineCap = 'round';
@@ -167,38 +172,33 @@
       ctx.lineTo(10,0);
       ctx.arc(0,0,10,0,Math.PI);
       ctx.closePath();
+      if (live) {
+        // Keep active capture visible during silence, including in monochrome.
+        ctx.fillStyle = color;
+        ctx.fill();
+      }
       ctx.stroke();
       ctx.beginPath();
       ctx.arc(0,0,19,0,Math.PI);
       ctx.stroke();
       line(0,19,0,27,color,4);
       line(-10,27,10,27,color,4);
-      if (mic === 'muted' || mic === 'disconnected') {
+      if (muted) {
         line(-24,23,24,-25,'#000',12);
         line(-24,23,24,-25,color,4);
       }
-      if (live) {
-        // Each bar comes from the measured peak of a capture interval.
-        // Empty bins stay empty; a flat input never produces a test pattern.
-        ctx.beginPath();
-        for (var i = 0; i < levels.length; i++) {
-          var x = 327 - (levels.length-1-i)*6;
-          var radius = 36*Math.sqrt(levels[i]);
-          if (radius <= 0) continue;
-          ctx.moveTo(x,-radius);
-          ctx.lineTo(x,radius);
-        }
-        ctx.lineWidth = 3.5;
-        ctx.strokeStyle = color;
-        ctx.stroke();
-      } else {
-        var state = {muted:'麦克风静音', disconnected:'麦克风未连接'};
-        if (state[mic]) text(state[mic],48,0,30,color,'left',265);
-        else {
-          text('麦克风待命',48,0,30,color,'left',165);
-          line(228,0,327,0,color,3.5);
-        }
+      // Short, uniform bars in standby. Only real PCM peaks extend the bars.
+      ctx.beginPath();
+      for (var i = 0; i < barCount; i++) {
+        var peak = levels[levels.length-barCount+i] || 0;
+        var radius = 3 + 32*Math.sqrt(peak);
+        var x = 52 + i*8;
+        ctx.moveTo(x,-radius);
+        ctx.lineTo(x,radius);
       }
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = muted ? colors.reference : colors.accent;
+      ctx.stroke();
       ctx.restore();
     }
 
@@ -213,7 +213,7 @@
       var now = Date.now();
       if (!lastLevelAt || now-lastLevelAt >= 35 || value <= 0) {
         levels.push(value);
-        if (levels.length > 46) levels.shift();
+        if (levels.length > barCount) levels.shift();
         lastLevelAt = now;
       } else {
         levels[levels.length-1] = Math.max(levels[levels.length-1],value);
@@ -262,9 +262,8 @@
       top.forEach(function (item,i) {
         var x = 46 + 181*i;
         var color = i < 2 ? colors.primary : colors.secondary;
-        if (!item) {
-          text('+',x+78,84,30,colors.reference,'center');
-        } else if (stack) {
+        if (!item) return;
+        if (stack) {
           text(item.label,x+78,55,25,colors.label,'center',156);
           text(item.value,x+78,101,34,color,'center',156);
         } else {
@@ -273,7 +272,7 @@
           text(item.label,left,84,27,colors.label,'left',nameWidth);
           text(item.value,left+nameWidth+8,84,33,color);
         }
-        if (i < 3) text('/',x+167,84,27,colors.reference,'center');
+        if (top[i+1]) text('/',x+167,84,27,colors.reference,'center');
       });
       text('刷新率',777,84,28,colors.label);
       text(format(current.SVREFRATE,'Hz'),1010,84,33,colors.mono ? '#fff' : '#e5edf5','right',141);
@@ -335,7 +334,9 @@
           continue;
         }
         px = x+chartWidth-(at-row.at)*chartWidth/historyMs;
-        py = bottom-chartHeight*(value-limits.low)/(limits.high-limits.low);
+        // Clamp only the plotted coordinate so the numeric readout stays exact.
+        var ratio = (value-limits.low)/(limits.high-limits.low);
+        py = bottom-chartHeight*Math.max(0,Math.min(1,ratio));
         if (previousAt === null || row.at-previousAt > 2100) ctx.moveTo(px,py);
         else ctx.lineTo(px,py);
         previousAt = row.at;
@@ -359,17 +360,23 @@
         text('未选择监控项目',x+326,y+chartHeight/2+17,27,colors.reference,'center');
         return;
       }
-      var limits = new Map(), ink = [];
+      var limits = new Map(), scales = [], ink = [];
       for (var i = 0; i < list.length; i++) {
         var sensor = list[i], unit = sensorUnit(sensor.unit);
-        var bounds = limits.get(unit) || {low:0,high:0};
-        for (var j = 0; j < samples.length; j++) {
-          var v = samples[j].values[sensor.id];
-          if (!Number.isFinite(v)) continue;
-          bounds.low = Math.min(bounds.low,v);
-          bounds.high = Math.max(bounds.high,v);
+        // Upload and download can each have a fixed upper limit in MB/s.
+        if (sensor.maxRate) {
+          scales.push({low:0,high:sensor.maxRate});
+        } else {
+          var bounds = limits.get(unit) || {low:0,high:0};
+          for (var j = 0; j < samples.length; j++) {
+            var v = samples[j].values[sensor.id];
+            if (!Number.isFinite(v)) continue;
+            bounds.low = Math.min(bounds.low,v);
+            bounds.high = Math.max(bounds.high,v);
+          }
+          limits.set(unit,bounds);
+          scales.push(bounds);
         }
-        limits.set(unit,bounds);
         var color = colors.mono ? (i ? colors.secondary : colors.primary) : colorFor(sensor,slot,i);
         if (i && color === ink[0]) color = ink[0] === colors.primary ? colors.secondary : colors.primary;
         ink.push(color);
@@ -381,7 +388,7 @@
       });
       var references = [];
       if (single && isFPS(list[0])) {
-        var max = limits.get(sensorUnit(list[0].unit)).high;
+        var max = scales[0].high;
         references.push(guide(x,bottom,60/max,'60'));
         references.push(guide(x,bottom,120/max,'120'));
       } else if (limits.has('%') && limits.get('%').high === 100) {
@@ -393,7 +400,7 @@
       ctx.clip();
       ctx.lineJoin = 'round';
       for (var n = 0; n < list.length; n++) {
-        plot(list[n],x,bottom,limits.get(sensorUnit(list[n].unit)),ink[n]);
+        plot(list[n],x,bottom,scales[n],ink[n]);
       }
       ctx.restore();
       // Keep reference numbers legible when a busy curve crosses the guide.
@@ -464,7 +471,8 @@
         if (prior && prior.unit !== unit) {
           samples.forEach(function (row) { delete row.values[sensor.id]; });
         }
-        sensors.set(sensor.id,{id:sensor.id, label:label, unit:unit});
+        var manualRate = unit === 'MB/s' && Number.isFinite(sensor.maxRate) && sensor.maxRate > 0;
+        sensors.set(sensor.id,{id:sensor.id, label:label, unit:unit, maxRate:manualRate ? sensor.maxRate : 0});
         if (online && Number.isFinite(value)) current[sensor.id] = value;
       });
       if (online) {
@@ -526,8 +534,6 @@
     var clockButton = document.getElementById('clock');
     var micButton = document.getElementById('microphone');
     var hint = document.getElementById('hint');
-    var voiceWarning = document.getElementById('voiceWarning');
-    var voiceEnabled = false;
     var frame = null, page = 0, pressed = null, longPress, expiry;
     var theme = Number(restore('theme'));
     if (!validTheme(theme)) theme = 0;
@@ -541,6 +547,8 @@
     }
 
     function publishTheme() {
+      hint.style.setProperty('--hint-border',themes[theme].primary);
+      hint.style.setProperty('--hint-progress',themes[theme].accent);
       if (window.Native && window.Native.theme) window.Native.theme(theme);
     }
 
@@ -565,13 +573,14 @@
     }
 
     function controls() {
-      voiceWarning.hidden = locked || !!frame || !voiceEnabled;
       settings.hidden = locked;
       clockButton.hidden = locked || !frame;
       micButton.hidden = locked || !frame || frame.mic === 'off';
       if (!micButton.hidden) {
-        var label = frame.mic === 'muted' ? '取消麦克风静音' : '麦克风静音';
-        micButton.setAttribute('aria-label',frame.mic === 'disconnected' ? '检查麦克风连接' : label);
+        var label = frame.mic === 'muted' ? '取消麦克风静音' :
+                    frame.mic === 'live' ? '正在传音，点按静音' : '麦克风待命，点按静音';
+        if (frame.mic === 'disconnected') label = '检查麦克风连接与录音权限';
+        micButton.setAttribute('aria-label',label);
       }
     }
 
@@ -610,7 +619,7 @@
         powerHint.textContent = (locked ? '已锁屏 · ' : '') + '已接通电源，等待电脑启动';
       else if (locked) powerHint.textContent = '已锁屏 · 解锁后可操作';
       else if (mode === 'normal') powerHint.textContent = '普通模式 · 前台常亮';
-      else powerHint.textContent = '专用副屏 · 等待时按系统设置息屏';
+      else powerHint.textContent = '按系统息屏时间息屏';
     };
 
     function disconnect() {
@@ -619,7 +628,7 @@
       frame = null;
       controls();
       offline.hidden = false;
-      reason.textContent = '电脑连接已断开，正在等待重连';
+      reason.textContent = '正在等待重连...';
       view.update(null,[],{online:false,mic:'off'});
     }
 
@@ -638,9 +647,6 @@
       var state = next.voice === false ? 'off' : next.mic || 'off';
       var effective = next.voice && state === 'off' ? 'disconnected' : state;
       frame = Object.assign({},next,{mic:effective});
-      // Remember the last desktop preference only until the next frame.
-      // A disconnect must not make an enabled mic look as if it was disabled.
-      voiceEnabled = frame.voice === true || frame.mic !== 'off';
       offline.hidden = true;
       paint();
     };

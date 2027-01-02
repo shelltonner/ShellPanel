@@ -26,8 +26,8 @@
     <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></symbol>
     <symbol id="tune" viewBox="0 0 24 24"><path d="M4 6h4m4 0h8M4 18h8m4 0h4M4 12h10m4 0h2"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="18" r="2"/><circle cx="16" cy="12" r="2"/></symbol>
   </svg>
-  <header class="bar">
-    <div class="wrap top">
+  <header class="wrap bar">
+    <div class="top">
       <div class="brand">
         <svg width="38" height="38" viewBox="0 0 64 64" aria-hidden="true">
           <rect x="5" y="5" width="54" height="54" rx="13" fill="#000"/>
@@ -62,7 +62,7 @@
           <span id="dirty" hidden>有未保存的更改</span>
           <button class="quiet danger" id="remove" title="删除当前预设" aria-label="删除当前预设"><svg><use href="#delete"/></svg></button>
           <button id="discard" disabled>取消</button>
-          <button class="primary" id="saveAll" disabled><svg><use href="#save"/></svg>保存预设</button>
+          <button class="primary" id="saveAll" disabled><svg><use href="#save"/></svg>保存并同步预设</button>
         </div>
       </div>
       <div class="work">
@@ -73,7 +73,7 @@
         </section>
         <section class="inspector" aria-labelledby="editTitle">
           <div class="row">
-            <h2 id="editTitle"><svg><use href="#tune"/></svg>编辑位置</h2>
+            <h2 id="editTitle"><svg><use href="#tune"/></svg>编辑</h2>
             <button id="resetSlot" class="quiet link">还原此格</button>
           </div>
           <div class="positions" role="group" aria-label="选择编辑位置">
@@ -115,6 +115,11 @@
           <input id="fanMax" type="text" inputmode="numeric" maxlength="6" placeholder="按风扇规格填写" autocomplete="off" aria-describedby="fanHelp">
           <p id="fanHelp"></p>
         </div>
+        <div id="netBox" hidden>
+          <label for="netMax">曲线上限<span class="optional">MB/s</span></label>
+          <input id="netMax" type="text" inputmode="decimal" maxlength="16" placeholder="自动" autocomplete="off" aria-describedby="netHelp">
+          <p id="netHelp">下限固定为 0。上限可填大于 0 且不超过 1000000 的数，留空自动缩放。上传和下载分别设置。</p>
+        </div>
         <div class="sample"><span id="sampleLabel"></span><output id="sampleValue" for="alias fanMax"></output></div>
         <div class="actions"><button type="button" data-close>取消</button><button id="addSensor" class="primary">确定</button></div>
       </form>
@@ -124,19 +129,21 @@
           <ol>
             <li>手机和电脑连到同一局域网。在电脑点「配对手机」，选择手机能访问的网卡地址，生成二维码。</li>
             <li>打开手机端 ShellPanel Open，允许扫码时使用相机，扫描电脑二维码。配对后可以自动重连。</li>
-            <li>在电脑选择顶部读数或图表，挑选监控项目。点铅笔修改名称或标定风扇。「保存预设」后手机收到更新。</li>
+            <li>在电脑选择顶部读数或图表，挑选监控项目。点铅笔修改名称、标定风扇或设置网速上限。「保存并同步预设」后手机收到更新。</li>
           </ol>
         </details>
         <details>
           <summary>怎样设置监控读数和风扇百分比？</summary>
-          <p>在 AIDA64 的「文件 → 设置 → 硬件监控 → 外部程序」启用共享内存。SP 会自动匹配共享读数。游戏帧率还需要 RTSS 采集数据。</p>
+          <p>在 <a href="https://www.aida64.com/downloads" target="_blank" rel="noopener noreferrer">AIDA64</a> 的「文件 → 设置 → 硬件监控 → 外部程序」启用共享内存。SP 会自动匹配共享读数。游戏帧率还需要 <a href="https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/" target="_blank" rel="noopener noreferrer">RTSS</a> 采集数据。</p>
           <p>风扇优先显示硬件提供的百分比。只有转速时，点监控项目旁的铅笔，填写厂商标注的额定最高转速。留空时显示「—」。</p>
+          <p>上传和下载可以分别设定曲线上限，单位为 MB/s。下限固定为 0。超过上限时，曲线会贴顶，读数继续显示实际速度。</p>
           <p>选中数字预设后点加号会复制当前布局，最多 10 套。离线演示的更改只在当前页面保留。</p>
         </details>
         <details>
           <summary>手机怎么操作？</summary>
           <p>左右滑动切换预设，点时间轮换 5 套配色。长按监控画面任意位置 3 秒打开「连接与显示」，在「显示模式」切换用途。也可以从等待页进入。</p>
           <p>普通模式前台保持常亮，切到后台会停麦。固定使用时可选「专用副屏」。按引导选择连接通知和锁屏只读预览。若系统询问能否「在锁屏上显示」，可自行决定是否允许。错过授权时，请从「权限与后台运行」检查系统设置。</p>
+          <p>自动亮屏为实验功能，受手机系统和后台限制影响。若电脑 USB 一直供电，电脑开机时可能没有新的通电信号。系统 USB 用途弹窗可能遮住画面，可手动收起或改用仅供电线。</p>
           <p>开启锁屏预览后，旁人也能看到监控数据。电脑断开后手机按系统设置息屏。若重连时屏幕仍暗，可手动亮屏或点连接通知。自动解除滑动锁屏的条件和风险见「配对手机」里的亮屏说明。</p>
         </details>
         <details>
@@ -145,8 +152,9 @@
         </details>
         <details>
           <summary>怎样和语音输入软件共用快捷键？</summary>
-          <p>在「麦克风」里启用按住说话，选择播放设备。选单键或组合键，点「加入草稿」，再保存预设。在语音输入软件中选择对应的录音通道，设置相同的按住说话快捷键。</p>
-          <p>手机点麦克风并授权，确认进入待命。先按住修饰键，再按主键，松开任一键就停麦。遇到其他软件拦截时可在菜单选键，或两边改用同一个较少用的功能键。</p>
+          <p>在「麦克风」中选择电脑播放设备和说话方式，设置传音快捷键，点「加入草稿」后再点「保存并同步预设」。在语音输入软件中选择对应的录音通道，手动设置与 SP 相同的说话方式和传音快捷键。</p>
+          <p>按住说话时，松开任一组成键即停止。点按说话时，按一次开始，再按一次停止。切换电脑窗口仍会传音。手机锁屏、离开监控或断线时停麦，恢复后最多回到待命。</p>
+          <p>模式切换键只切换 SP，并停止当前传音。请在语音输入软件中同步切换模式。若按键被其他软件占用，可用菜单选键或换一组快捷键。</p>
         </details>
         <div class="actions"><button data-close>关闭</button></div>
       </div>
@@ -165,6 +173,7 @@
           <summary>如何让手机跟随电脑亮屏？</summary>
           <p>在手机监控画面任意位置长按 3 秒，进入「连接与显示」→「显示模式」→「专用副屏」。按提示选择通知和锁屏只读预览，部分系统还需要在应用设置中允许锁屏显示。</p>
           <p>专用副屏接通电源时会给电脑最多 90 秒启动。电脑已连接时拔线仍常亮，电脑离线后按系统设置息屏。</p>
+          <p>自动亮屏为实验功能，部分手机需要手动点亮。若 USB 用途弹窗挡住面板，可手动收起或改用仅供电线。</p>
           <p>「自动解除滑动锁屏」默认关闭。仅限无密码的专用手机。开启后，接通外部电源（包括普通充电器）或已配对电脑通过认证重新上线时，SP 会尝试解除整机锁屏，旁人也能操作整台手机。</p>
           <p>如需启用，在「专用副屏」勾选「允许锁屏只读预览」和「自动解除滑动锁屏」，点「保存选择」，返回监控画面。</p>
           <p>右键点击 Windows 托盘里的 ShellPanel 图标，勾选「开机自启」，登录 Windows 时电脑端 SP 会在托盘自动运行。</p>
@@ -177,12 +186,17 @@
         <div class="actions"><button data-close>关闭</button><button class="primary" id="pairAction"></button></div>
       </div>
       <form id="voiceBox" hidden>
-        <label class="switch"><input id="enabled" type="checkbox">启用按住说话</label>
+        <label class="switch"><input id="enabled" type="checkbox">启用手机麦克风</label>
         <p id="voiceHint"></p>
         <label for="device">电脑播放设备</label>
         <select id="device"></select>
-        <fieldset class="hotkeyField">
-          <legend>按住说话的快捷键</legend>
+        <label for="talkMode">说话方式</label>
+        <select id="talkMode">
+          <option value="hold">按住说话，松开停止</option>
+          <option value="toggle">点按说话，再按停止</option>
+        </select>
+        <fieldset class="hotkeyField" id="talkKeys">
+          <legend>传音快捷键</legend>
           <div class="hotkeyMenu">
             <div id="hotkeyMods" role="group" aria-label="修饰键，可多选">
               <button type="button" data-mod="Ctrl" aria-pressed="false">Ctrl</button>
@@ -198,9 +212,27 @@
           </div>
           <p id="hotkeyHint" role="status"></p>
         </fieldset>
+        <fieldset class="hotkeyField" id="modeKeys">
+          <legend>切换说话方式<span class="optional">仅切换 SP</span></legend>
+          <div class="hotkeyMenu">
+            <div id="modeMods" role="group" aria-label="切换方式的修饰键，可多选">
+              <button type="button" data-mod="Ctrl" aria-pressed="false">Ctrl</button>
+              <button type="button" data-mod="Alt" aria-pressed="false">Alt</button>
+              <button type="button" data-mod="Shift" aria-pressed="false">Shift</button>
+              <button type="button" data-mod="Win" aria-pressed="false">Win</button>
+            </div>
+            <select id="modeHotkey" aria-label="切换方式的主键"><option value="">未设置</option></select>
+          </div>
+          <div class="hotkeyPreview">
+            <strong id="modeValue" aria-live="polite"></strong>
+            <button type="button" id="captureMode" aria-describedby="modeHint">按键录入</button>
+          </div>
+          <p id="modeHint" role="status"></p>
+        </fieldset>
         <p id="inputMode"></p>
         <p id="talkResult" class="voiceNote" role="status" hidden></p>
-        <p class="voiceNote">手机授权后点按麦克风进入待命。快捷键全局生效，松开任意组成键停止说话。与语音输入软件共用时，两边设为相同的按住说话快捷键。其他软件若独占按键，可一起改用 F8 等较少使用的键。</p>
+        <p class="voiceNote">手机授权后自动待命，点麦克风可静音或恢复。待命时不采音。锁屏、断线或退出监控会停止传音。</p>
+        <p class="voiceNote">快捷键全局生效。点按模式下切换电脑窗口仍会传音，再按一次才停止。切换方式会停麦，请在语音输入软件中自行匹配模式和传音键。</p>
         <details>
           <summary>怎样把手机用作电脑麦克风？</summary>
           <p>有声卡回环时，选择对应的播放通道。使用 VB-CABLE 时，这里选 CABLE Input，在语音软件中选 CABLE Output。</p>
@@ -211,9 +243,9 @@
       <div id="sourceBox" hidden>
         <p id="sourceHint"></p>
         <ol>
-          <li>在电脑上打开 AIDA64，进入「文件 → 设置 → 硬件监控 → 外部程序」。</li>
+          <li>在电脑上打开 <a href="https://www.aida64.com/downloads" target="_blank" rel="noopener noreferrer">AIDA64</a>，进入「文件 → 设置 → 硬件监控 → 外部程序」。</li>
           <li>勾选「启用共享内存」，保留之前选中的传感器，点「应用」。</li>
-          <li>保持 AIDA64 运行，回到此页查看读数。FPS 还需要运行 RTSS 并在游戏中采集帧率。</li>
+          <li>保持 <a href="https://www.aida64.com/downloads" target="_blank" rel="noopener noreferrer">AIDA64</a> 运行，回到此页查看读数。FPS 还需要运行 <a href="https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/" target="_blank" rel="noopener noreferrer">RTSS</a> 并在游戏中采集帧率。</li>
         </ol>
         <p>SP 只读取已共享的数据。「—」表示当前没有读数。共享后，本机其他应用也能读取这些数据。</p>
         <div class="actions"><button data-close>知道了</button></div>
